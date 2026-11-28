@@ -189,6 +189,7 @@ export type StarcallRuntime = {
   state: "running" | "stopped" | "cooldown" | "disabled" | "closed";
   error: StarcallError | null;
   retry_in?: number;
+  server_version?: string | null; // reported at the last start: the StarcallOS release, or "0.0.0-dev" for a checkout
 };
 export type StarcallCard = {
   native: boolean; // false in the Docker build, where StarcallOS can't run

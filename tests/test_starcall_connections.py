@@ -66,7 +66,8 @@ def test_save_strips_quotes_keeps_passages_on_and_makes_chats_able_to_use_it(aut
 
 
 @pytest.mark.parametrize("path", ["", "packages/mcp-server/dist/index.js", r"C:\sc\packages\mcp-server\index.js",
-                                  r"C:\sc\packages\mcp-server\dist\server.js", "C:" + "x" * 1001])
+                                  r"C:\sc\packages\mcp-server\dist\server.js", "C:" + "x" * 1001,
+                                  "starcall-mcp.js", r"C:\Tools\server.js", r"C:\Tools\starcall-mcp.exe"])
 def test_save_refuses_a_path_that_cannot_be_the_server(authed, db, path):
     resp = authed.put(URL, json={"server_path": path or " "})
     assert resp.status_code == 422 and _row(db) is None
@@ -175,6 +176,13 @@ def test_google_routes_leave_the_starcall_row_alone(authed, db):
 def test_save_completes_a_folder_on_the_way_to_the_server(authed, db, typed):
     card = authed.put(URL, json={"server_path": typed}).json()
     assert card["connection"]["server_path"] == PATH and _row(db)[1]["server_path"] == PATH
+
+
+@pytest.mark.parametrize("path", [r"C:\Tools\starcall-mcp.js", r"C:\Users\me\Downloads\starcall-mcp (1).js",
+                                  "C:/Tools/Starcall-MCP.js", r"\\nas\share\starcall-mcp.js"])
+def test_save_keeps_the_standalone_release_file_as_typed(authed, db, path):
+    card = authed.put(URL, json={"server_path": f'"{path}"'}).json()
+    assert card["connection"]["server_path"] == path and _row(db)[1]["server_path"] == path
 
 
 def test_a_forward_slash_folder_keeps_its_slashes():

@@ -21,6 +21,7 @@ from pal.connectors.starcall import (
     StarcallError,
     build_args,
     child_env,
+    is_server_file,
     preflight,
 )
 
@@ -124,15 +125,52 @@ def test_preflight_reports_old_node(tmp_path):
     assert e.value.kind == "node_too_old" and "v22.12.0" in e.value.message
 
 
-@pytest.mark.parametrize("name", ["missing", "not-dist"])
-def test_preflight_reports_missing_server(tmp_path, name):
-    path = tmp_path / "nothing" / "dist" / "index.js" if name == "missing" else tmp_path / "index.js"
-    if name == "not-dist":
-        path.write_text("// not in dist")
+@pytest.mark.parametrize(
+    ("name", "exists"),
+    [
+        ("nothing/dist/index.js", False),  # checkout not built
+        ("index.js", True),  # not in dist
+        ("Downloads/starcall-mcp.js", False),  # release file not downloaded there
+        ("Downloads/server.js", True),  # some other script
+    ],
+)
+def test_preflight_reports_missing_server(tmp_path, name, exists):
+    path = tmp_path / name
+    if exists:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("// not a StarcallOS server")
     cfg = StarcallConfig(server_path=str(path))
     with pytest.raises(StarcallError) as e:
         preflight(cfg, which=lambda _: "node", run=_ok_run("v22.16.0"))
-    assert e.value.kind == "server_missing"
+    assert e.value.kind == "server_missing" and "starcall-mcp.js" in e.value.message
+
+
+@pytest.mark.parametrize("name", ["starcall-mcp.js", "starcall-mcp (1).js", "Starcall-MCP.js"])
+def test_preflight_launches_the_standalone_release_file_from_any_folder(tmp_path, name):
+    server = tmp_path / "Tools" / name
+    server.parent.mkdir()
+    server.write_text("// bundled server")
+    params = preflight(StarcallConfig(server_path=str(server)), which=lambda _: "node", run=_ok_run("v22.13.0"))
+    assert params.command == "node"
+    assert params.args == [str(server), "--scopes", "passages", "--no-embeddings"]
+    assert params.cwd == str(server.parent)
+
+
+@pytest.mark.parametrize(
+    ("name", "parent", "ok"),
+    [
+        ("index.js", "dist", True),
+        ("INDEX.JS", "Dist", True),
+        ("starcall-mcp.js", "Downloads", True),
+        ("starcall-mcp (2).js", "x", True),
+        ("index.js", "src", False),
+        ("starcall-mcp.exe", "Downloads", False),
+        ("starcall-mcp.js.txt", "Downloads", False),
+        ("server.js", "dist", False),
+    ],
+)
+def test_is_server_file(name, parent, ok):
+    assert is_server_file(name, parent) is ok
 
 
 def test_preflight_builds_launch_with_allowlisted_env(tmp_path, monkeypatch):
@@ -177,6 +215,7 @@ def test_starts_lazily_and_reuses_one_session(make):
     concepts = c.search_concepts("gradient descent")
     assert concepts.results[0].name == "Gradient Descent" and concepts.results[0].matched_in == ["name"]
     assert c.spawn_count == 1 and c.status()["state"] == "running" and c.last_ok_at is not None
+    assert c.status()["server_version"] == "0.4.1"  # what initialize reported, for the Connections card
 
 
 def test_semantic_only_hits_carry_a_null_keyword_rank(make):

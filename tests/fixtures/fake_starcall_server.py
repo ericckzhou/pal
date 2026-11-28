@@ -53,7 +53,7 @@ if opts.startup == "hang":
     time.sleep(3600)
 
 scopes = set(opts.scopes.split(","))
-server = Server("starcall-mcp")
+server = Server("starcall-mcp", version="0.4.1")  # the release a standalone starcall-mcp.js reports
 
 
 def _schema(query_max: int, limit_max: int) -> dict:

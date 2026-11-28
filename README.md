@@ -47,7 +47,7 @@ pal treats the PC it runs on as trusted, and everything else as untrusted.
   - **Claude chats.** If you save an Anthropic API key, you can pick a Claude model for a chat. Only that chat's messages are sent to Anthropic. Your memories, documents and notes are not sent, unless you tick "Share matching memories and documents with Claude" in that chat. Then only the items that match each message are sent, and they're listed under the reply.
   - **PDF reader setup.** `pal pdf-models` downloads the PDF reader's models once. After that, reading PDFs works offline.
   - The block covers pal itself, not other programs on your PC such as Ollama or Docker.
-- **StarcallOS runs as you.** If you connect StarcallOS, pal starts its server from the path you gave, as your Windows user, with no sandbox. It can read whatever you can, so only point pal at your own StarcallOS checkout. pal doesn't hand it pal's database login or settings. Library text is used for one reply and never saved, but the reply itself can quote it, and replies are kept.
+- **StarcallOS runs as you.** If you connect StarcallOS, pal starts its server from the path you gave, as your Windows user, with no sandbox. It can read whatever you can, so only point pal at a `starcall-mcp.js` from the StarcallOS releases page (checked against its `SHA256SUMS.txt`) or a StarcallOS checkout you built yourself. pal doesn't hand it pal's database login or settings. Library text is used for one reply and never saved, but the reply itself can quote it, and replies are kept.
 - **No passwords in files.** The database password and API keys are kept in Windows Credential Manager (with Docker, in a private folder outside the project). Your pal password is stored only as a secure hash.
 - **Protected against common web attacks.** pal checks where every request comes from and refuses anything unexpected.
 - **The AI can't act on its own.** Anything the AI produces (memories, tasks, reminders) waits for your approval. Text inside your documents is treated as content to read, never as instructions to follow.
@@ -191,10 +191,13 @@ bash scripts/pal-docker.sh connect calendar          # or drive, or gmail
 
 [StarcallOS](https://github.com/ericckzhou/StarcallOS) turns your PDFs and notes into a study library. It ships a read-only MCP server. pal can start that server and search the library during a chat. It works on the native Windows setup only: the Docker build never starts it.
 
-1. In your StarcallOS checkout, build the server: `pnpm -C packages/mcp-server build`. It needs Node 22.13 or newer on `PATH`.
-2. Open StarcallOS once after each update, so its database is current. The server refuses a database that's older or newer than itself.
-3. On pal's **Connections** page, under **On this PC**, paste the full path to `packages\mcp-server\dist\index.js` (Explorer's **Copy as path** is fine), choose what pal may search, and press **Save**, then **Test**. Saving a path works only in a browser on the PC, because pal runs that file.
-4. In a chat, open **MCP** (beside the model picker, under the message box) and switch StarcallOS on, or type `/starcall on`. A new chat can switch it on before the first message.
+1. Install Node 22.13 or newer and make sure it's on `PATH` (`node --version`).
+2. Get the server. Either:
+   - **Installed app (no checkout):** download `starcall-mcp.js` from the [StarcallOS release](https://github.com/ericckzhou/StarcallOS/releases) that matches your installed app (0.4.1 or later) and save it anywhere, for example `C:\Tools\starcall-mcp.js`. You can check it against that release's `SHA256SUMS.txt`.
+   - **Source checkout:** build it with `pnpm -C packages/mcp-server build`. The server is `packages\mcp-server\dist\index.js`.
+3. Open StarcallOS once after each update, so its database is current. The server refuses a database that's older or newer than itself, so after updating the app, download the `starcall-mcp.js` from the new release too. StarcallOS doesn't need to be running while pal uses it.
+4. On pal's **Connections** page, under **On this PC**, paste the full path to `starcall-mcp.js` (or to your checkout folder) (Explorer's **Copy as path** is fine), choose what pal may search, and press **Save**, then **Test**. Once it runs, the card shows which StarcallOS release the server matches. Saving a path works only in a browser on the PC, because pal runs that file.
+5. In a chat, open **MCP** (beside the model picker, under the message box) and switch StarcallOS on, or type `/starcall on`. A new chat can switch it on before the first message.
 
 What pal may search:
 

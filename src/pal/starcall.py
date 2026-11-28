@@ -41,6 +41,7 @@ from .connectors.starcall import (
     StarcallConfig,
     StarcallError,
     is_loopback,
+    is_server_file,
 )
 
 log = logging.getLogger("pal.starcall")
@@ -291,7 +292,8 @@ _SERVER_TAIL = ("packages", "mcp-server", "dist", "index.js")
 
 
 def clean_path(raw: str) -> str:
-    """The server path as saved. Takes Explorer's "Copy as path" quotes, and a folder on the way to the server (the
+    """The server path as saved: the standalone starcall-mcp.js from a StarcallOS release, or a checkout's
+    dist\\index.js. Takes Explorer's "Copy as path" quotes, and a folder on the way to a checkout's server (the
     StarcallOS checkout, packages\\mcp-server or dist), which it completes to dist\\index.js. Test checks the file."""
     path = raw.strip().strip('"').strip().rstrip("\\/")
     if not path:
@@ -307,8 +309,11 @@ def clean_path(raw: str) -> str:
     elif "." not in last:  # a folder: take it as the StarcallOS checkout
         path = sep.join([path, *_SERVER_TAIL])
     parts = re.split(r"[\\/]+", path)
-    if len(parts) < 3 or parts[-1].lower() != "index.js" or parts[-2].lower() != "dist":
-        raise SetupError(r"Point it at your StarcallOS folder, or at packages\mcp-server\dist\index.js inside it.")
+    if len(parts) < 2 or not is_server_file(parts[-1], parts[-2]):
+        raise SetupError(
+            r"Point it at the starcall-mcp.js you downloaded from your StarcallOS release, or at your StarcallOS "
+            r"checkout (packages\mcp-server\dist\index.js inside it)."
+        )
     if len(path) > SERVER_PATH_MAX:
         raise SetupError("That path is too long.")
     return path
