@@ -340,11 +340,21 @@ function DriveFolders({ c, busy, run }: { c: Connection; busy: boolean; run: Run
   );
 }
 
-const PATH_HINT = "C:\\…\\StarcallOS\\packages\\mcp-server\\dist\\index.js";
+const PATH_HINT = "C:\\…\\starcall-mcp.js";
+const RELEASES = "https://github.com/ericckzhou/StarcallOS/releases";
+
+/** Which StarcallOS the server is: a release number for the standalone file, a checkout build otherwise. */
+function serverVersion(v: string | null | undefined): string | null {
+  if (!v) return null;
+  return v === "0.0.0-dev" ? "checkout build" : `StarcallOS ${v}`;
+}
 
 function runtimeLine(r: StarcallRuntime | null): string | null {
   if (!r) return null;
-  if (r.state === "running") return "server running";
+  if (r.state === "running") {
+    const v = serverVersion(r.server_version);
+    return v ? `server running (${v})` : "server running";
+  }
   if (r.state === "cooldown") return `waiting ${Math.ceil(r.retry_in ?? 0)} s before trying again`;
   if (r.state === "disabled") return "off until you press Test";
   return null;
@@ -413,7 +423,7 @@ function Starcall({ card, busy, run }: { card: StarcallCard; busy: boolean; run:
                 value={path}
                 onChange={(e) => setPath(e.target.value)}
                 placeholder={PATH_HINT}
-                title="Your StarcallOS folder, or packages\mcp-server\dist\index.js inside it"
+                title="The starcall-mcp.js from your StarcallOS release, or your StarcallOS checkout folder"
                 aria-label="StarcallOS server path"
                 spellCheck={false}
                 disabled={busy}
@@ -439,7 +449,11 @@ function Starcall({ card, busy, run }: { card: StarcallCard; busy: boolean; run:
               </button>
               {!c && (
                 <span className="muted">
-                  Build it first: <code>pnpm -C packages/mcp-server build</code> in your StarcallOS checkout (needs Node 22.13+).
+                  Download <code>starcall-mcp.js</code> from the{" "}
+                  <a href={RELEASES} target="_blank" rel="noreferrer">
+                    StarcallOS release
+                  </a>{" "}
+                  matching your app, or build a checkout with <code>pnpm -C packages/mcp-server build</code>. Needs Node 22.13+.
                 </span>
               )}
             </div>
@@ -490,8 +504,9 @@ function Starcall({ card, busy, run }: { card: StarcallCard; busy: boolean; run:
             </>
           )}
           <p className="small muted">
-            StarcallOS runs as you, with no sandbox, so only point this at your own StarcallOS checkout. pal doesn't hand
-            it pal's database login or settings.
+            StarcallOS runs as you, with no sandbox, so only point this at a server file you got from the StarcallOS
+            releases page (check it against <code>SHA256SUMS.txt</code>) or built yourself. pal doesn't hand it pal's
+            database login or settings.
           </p>
         </>
       )}

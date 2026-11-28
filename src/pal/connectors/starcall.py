@@ -1,7 +1,9 @@
 """StarcallOS, read-only, over one long-lived local MCP stdio session.
 
-pal starts the StarcallOS MCP server (`node <checkout>/packages/mcp-server/dist/index.js`) as a child process and
-keeps one session open for the life of the pal process. pal decides every call: a model never sees these tools.
+pal starts the StarcallOS MCP server as a child process with `node` and keeps one session open for the life of the
+pal process. The server is either the standalone `starcall-mcp.js` attached to each StarcallOS release, or
+`packages/mcp-server/dist/index.js` in a built StarcallOS checkout (`is_server_file`). pal decides every call: a
+model never sees these tools.
 
 Trust: StarcallOS is trusted local code at a path the user chose. The child runs as the same Windows user, with no
 sandbox and no filesystem isolation, so it can read whatever that user can (keyring entries included). The
@@ -76,6 +78,10 @@ LOOPBACK_HOSTS = frozenset({"localhost"})
 _SCHEMA = re.compile(r"migration\(s\) behind|upgraded by a newer version|not a StarcallOS database", re.I)
 _DB_MISSING = re.compile(r"StarcallOS database not found", re.I)
 _NODE_VERSION = re.compile(r"v?(\d+)\.(\d+)")
+# The release download. A browser saving a second copy names it `starcall-mcp (1).js`, so anything after the stem
+# is allowed.
+STANDALONE_NAME = re.compile(r"^starcall-mcp.*\.js$", re.I)
+UPDATE_HINT = "use the starcall-mcp.js from your StarcallOS release, or update your StarcallOS checkout"
 
 T = TypeVar("T")
 M = TypeVar("M", bound=BaseModel)
@@ -171,6 +177,12 @@ def child_env(environ: os._Environ[str] | dict[str, str] | None = None) -> dict[
     return {k: env[k] for k in ENV_ALLOWLIST if env.get(k)}
 
 
+def is_server_file(name: str, parent: str) -> bool:
+    """Whether a file is a StarcallOS MCP server pal knows how to start: the standalone release file, or a checkout's
+    build output. Takes the file and parent folder names only, so the path check and the preflight agree."""
+    return bool(STANDALONE_NAME.match(name)) or (name.lower() == "index.js" and parent.lower() == "dist")
+
+
 def preflight(
     cfg: StarcallConfig,
     *,
@@ -191,11 +203,11 @@ def preflight(
         need = ".".join(map(str, MIN_NODE))
         raise StarcallError("node_too_old", f"StarcallOS needs Node {need} or newer; this PC has {have}.")
     path = Path(cfg.server_path)
-    if path.name != "index.js" or path.parent.name != "dist" or not path.is_file():
+    if not is_server_file(path.name, path.parent.name) or not path.is_file():
         raise StarcallError(
             "server_missing",
-            f"No StarcallOS MCP server at {cfg.server_path}. Point it at packages/mcp-server/dist/index.js in "
-            "your StarcallOS checkout, after building it.",
+            f"No StarcallOS MCP server at {cfg.server_path}. Point it at the starcall-mcp.js you downloaded from "
+            "your StarcallOS release, or at packages/mcp-server/dist/index.js in a built StarcallOS checkout.",
         )
     return StdioServerParameters(
         command=node, args=[str(path), *build_args(cfg)], env=child_env(), cwd=str(path.parent)
@@ -272,6 +284,9 @@ class StarcallClient:
         self._disabled: StarcallError | None = None
         self.last_error: StarcallError | None = None
         self.last_ok_at: float | None = None  # wall-clock time of the last successful call
+        # What the server reported at its last start: the StarcallOS release for the standalone file, "0.0.0-dev" for
+        # a checkout (older servers report their own number). Shown so the owner can match it to their app.
+        self.server_version: str | None = None
         self.spawn_count = 0
         self.stray_responses = 0  # replies that arrived after their call had timed out, dropped
         self._loop = asyncio.new_event_loop()
@@ -308,7 +323,12 @@ class StarcallClient:
             state = "cooldown"
         else:
             state = "stopped"
-        out: dict[str, Any] = {"state": state, "error": err.as_dict() if err else None, "last_ok_at": self.last_ok_at}
+        out: dict[str, Any] = {
+            "state": state,
+            "error": err.as_dict() if err else None,
+            "last_ok_at": self.last_ok_at,
+            "server_version": self.server_version,
+        }
         if state == "cooldown":
             out["retry_in"] = round(self._down_until - self._clock(), 1)
         return out
@@ -537,12 +557,13 @@ class StarcallClient:
                         with anyio.CancelScope() as scope:
                             self._init_scope = scope
                             with anyio.fail_after(self.start_timeout):
-                                await session.initialize()
+                                init = await session.initialize()
                                 listed = await session.list_tools()
                         self._init_scope = None
                         if scope.cancelled_caught:
                             raise StarcallError("closed", "StarcallOS was shut down while starting.")
                         self._check_contract(listed)
+                        self.server_version = init.serverInfo.version or None
                         self._session = session
                         if not ready.done():
                             ready.set_result(None)
@@ -584,14 +605,14 @@ class StarcallClient:
             tool = tools.get(name)
             if tool is None:
                 raise StarcallError(
-                    "incompatible_server", f"This StarcallOS server has no {name} tool; update your StarcallOS checkout."
+                    "incompatible_server", f"This StarcallOS server has no {name} tool; {UPDATE_HINT}."
                 )
             props = (tool.inputSchema or {}).get("properties") or {}
             missing = [k for k in REQUIRED_INPUTS if k not in props]
             if missing:
                 raise StarcallError(
                     "incompatible_server",
-                    f"StarcallOS's {name} tool takes no {', '.join(missing)}; update your StarcallOS checkout.",
+                    f"StarcallOS's {name} tool takes no {', '.join(missing)}; {UPDATE_HINT}.",
                 )
 
     async def _on_message(self, message: Any) -> None:
