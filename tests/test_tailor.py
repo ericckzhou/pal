@@ -196,7 +196,7 @@ class ScriptedLLM:
     {"status": "offer"},
 ])
 def test_an_answer_outside_the_list_is_none(reply):
-    assert jobmail.label(ScriptedLLM(reply), {"body": ""}, [app()]) == (None, "none", "")
+    assert jobmail.label(ScriptedLLM(reply), {"body": ""}, [app()]) == (None, "none", "", "")
 
 
 def test_the_reason_loses_links_addresses_and_numbers():
@@ -248,7 +248,7 @@ def test_a_scan_suggests_steps_forward_and_keeps_only_message_ids(db, ready):
         {"application": 1, "status": "rejected", "reason": "Not moving forward."},
     )
     out = jobmail.scan(db, llm, client_for(FakeGmail(mails())), now=NOW)
-    assert out == {"status": "ok", "read": 4, "matched": 3, "suggested": 2}
+    assert out == {"status": "ok", "read": 4, "matched": 3, "suggested": 2, "reminders": 0}
     assert [(s["application_id"], s["status"], s["message_id"], s["email_date"]) for s in recorded(ready)] == [
         ("a1", "interviewing", "aaaa0001", "2026-11-30"), ("a3", "rejected", "aaaa0004", "2026-11-30")]
     # The model saw only the matched mail, and for Acme both Acme applications with the role match first.
@@ -263,7 +263,7 @@ def test_a_scan_suggests_steps_forward_and_keeps_only_message_ids(db, ready):
     assert row["last_error"] is None and row["last_ok_at"] and row["cursor"] == "2026-12-01"
 
     again = jobmail.scan(db, ScriptedLLM(), client_for(FakeGmail(mails())), now=NOW)
-    assert again == {"status": "ok", "read": 0, "matched": 0, "suggested": 0}  # each email is read once
+    assert again == {"status": "ok", "read": 0, "matched": 0, "suggested": 0, "reminders": 0}  # read once
     assert len(recorded(ready)) == 2
 
 
