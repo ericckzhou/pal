@@ -11,9 +11,13 @@ switch (Tailor checks that on every call).
    interviewing, offer, rejected or none. Always the local model: email never goes to Claude from here.
 5. assessment / interviewing / offer / rejected become a suggestion in Tailor (a second session), which keeps it
    only when it's a step forward. "received" only confirms the application and suggests nothing.
+6. When the email gives the day of the interview, or the deadline of the assessment or offer, the model copies those
+   words; code checks they're really in the email and works out the date (pal.when), never the model. The date goes
+   with the suggestion (accepting it in Tailor adds a milestone) and, once Tailor keeps the suggestion, becomes one
+   of pal's own reminders: the morning of an interview, the day before a deadline.
 
-What pal keeps: each message's Gmail id and what came of it (`jobmail_seen`), so an email is read once. Never its
-sender, subject or text. Email is written by other people: it's labelled as outside content in the prompt, and the
+What pal keeps: each message's Gmail id and what came of it (`jobmail_seen`), so an email is read once, and the
+reminders it set (company and time only). Never its sender, subject or text. Email is written by other people: it's labelled as outside content in the prompt, and the
 model's answer can only pick from the listed applications and statuses.
 """
 
@@ -22,13 +26,14 @@ import logging
 import re
 import threading
 import unicodedata
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 
 import psycopg
 from psycopg_pool import ConnectionPool
 
-from . import mail, tailor
+from . import mail, reminders, tailor, when
 from .config import in_container
 from .connectors import gmail as gmail_mod
 from .connectors import tailor as tailor_mcp
@@ -45,17 +50,33 @@ MAX_MESSAGES = 30  # read per scan; the rest wait for the next one
 COMPANIES_PER_SEARCH = 12
 TEXT_FOR_MODEL = 2500  # characters of the body the model sees
 REASON_MAX = 200
+WHEN_MAX = 120  # characters of the date words the model copies
+EVENT_WITHIN_DAYS = 120  # a date further from the email than this is taken as a misread
+DATED = {"assessment": "online assessment", "interviewing": "interview", "offer": "offer"}  # statuses with a date
+INTERVIEW_REMINDER = time(8, 0)  # on the day; an hour before when it starts earlier than EARLY
+EARLY = time(8, 30)
+DEADLINE_REMINDER = time(9, 0)  # the day before
 CLOSED = frozenset({"rejected", "withdrawn"})  # Tailor wouldn't take a suggestion for these
 SUGGESTABLE = tailor_mcp.STATUSES
 LABELS = ("none", "received", *SUGGESTABLE)
 NOTIFY = "pal read {n} repl{ies} to your job applications. Open Tailor's Applications tab to accept or dismiss {it}."
+NOTIFY_REMINDERS = " It also set {r} reminder{s} for the dates they give."
 
 _SUFFIX = frozenset({"inc", "llc", "ltd", "limited", "corp", "corporation", "co", "company", "gmbh", "plc", "ag",
                      "sa", "bv", "pty", "the"})
 _NON_WORD = re.compile(r"[^\w]+", re.U)
 _STOP_ROLE = frozenset({"senior", "junior", "intern", "internship", "new", "grad", "graduate", "i", "ii", "iii",
                         "engineer", "engineering", "developer", "the", "and", "of", "for", "to", "a", "co", "op"})
+_WITHIN = re.compile(r"\bwithin\s+(?P<n>\d{1,2})\s+days?\b", re.I)
 _busy = threading.Lock()
+
+
+@dataclass(frozen=True)
+class Event:
+    """The day an email gives for the step, and its time ("HH:MM") when it says."""
+
+    day: date
+    time: str | None
 
 SCHEMA = {
     "type": "object",
@@ -63,8 +84,9 @@ SCHEMA = {
         "application": {"type": "integer"},
         "status": {"type": "string", "enum": list(LABELS)},
         "reason": {"type": "string"},
+        "when": {"type": "string"},
     },
-    "required": ["application", "status", "reason"],
+    "required": ["application", "status", "reason", "when"],
 }
 
 
@@ -82,7 +104,11 @@ def system_prompt() -> str:
         "- none: anything else, or you can't tell\n"
         "Only use what the email says; never guess. reason: one short sentence in your own words saying what the "
         "email says, at most 200 characters, with no names, links, phone numbers or codes from the email. "
-        'Return JSON: {"application": int, "status": str, "reason": str}.'
+        "when: only for assessment, interviewing or offer, the words exactly as the email writes them that give the "
+        "day (and time) of the interview, or the deadline of the assessment or offer, such as "
+        '"Thursday, December 3 at 2:00 PM" or "within 5 days". Empty when the email gives no such day, or only '
+        "offers times to choose from. "
+        'Return JSON: {"application": int, "status": str, "reason": str, "when": str}.'
     )
 
 
@@ -181,19 +207,89 @@ def clean_reason(text: str) -> str:
     return " ".join(text.split())[:REASON_MAX].strip() or "From an email reply to this application."
 
 
-def label(llm, msg: dict, options: list[tailor_mcp.Application]) -> tuple[tailor_mcp.Application | None, str, str]:
-    """(application, status, reason). Raises LLMError when the model can't be reached."""
+def label(llm, msg: dict, options: list[tailor_mcp.Application]
+          ) -> tuple[tailor_mcp.Application | None, str, str, str]:
+    """(application, status, reason, the date words it copied). Raises LLMError when the model can't be reached."""
     raw = llm.complete_json(
         [{"role": "system", "content": system_prompt()}, {"role": "user", "content": render(msg, options)}], SCHEMA
     )
     try:
         data = json.loads(raw)
         pick, status, reason = int(data["application"]), str(data["status"]), str(data.get("reason") or "")
-    except (ValueError, KeyError, TypeError):
-        return None, "none", ""
+        said = " ".join(str(data.get("when") or "").split())[:WHEN_MAX]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None, "none", "", ""
     if status not in LABELS or not 1 <= pick <= len(options):
-        return None, "none", ""
-    return options[pick - 1], status, clean_reason(reason)
+        return None, "none", "", ""
+    return options[pick - 1], status, clean_reason(reason), said
+
+
+# ── the date it gives ─────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def _flat(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).lower().split())
+
+
+def event_when(said: str, msg: dict, status: str, sent: datetime) -> Event | None:
+    """The day the email gives for the step, from the words the model copied. None unless those words are in the
+    email, name one day (or "within N days"), and land between the email and EVENT_WITHIN_DAYS after it.
+    Relative words ("tomorrow", "Friday") count from when the email was sent."""
+    if status not in DATED or not said.strip():
+        return None
+    words_ = _flat(said)
+    if words_ not in _flat(f"{msg.get('subject', '')} {msg.get('body', '')}"):
+        return None  # not what the email says
+    within = _WITHIN.search(words_)
+    if within:
+        found: Event | None = Event(sent.date() + timedelta(days=int(within["n"])), None)
+    elif when.names_day(words_):
+        parsed = when.parse_when(words_, sent)
+        found = Event(parsed.at.date(), f"{parsed.at:%H:%M}" if parsed.has_time else None) if parsed else None
+    else:
+        found = None
+    if found is None or not sent.date() <= found.day <= sent.date() + timedelta(days=EVENT_WITHIN_DAYS):
+        return None
+    return found
+
+
+def sent_at(msg: dict, now: datetime) -> datetime:
+    """When the email was sent, in local wall-clock time; `now` when its Date header can't be read."""
+    try:
+        sent = parsedate_to_datetime(msg.get("date", ""))
+    except (TypeError, ValueError, IndexError):
+        return now
+    return reminders.to_local(sent) if sent.tzinfo else sent
+
+
+def reminder_for(status: str, company: str, event: Event) -> tuple[datetime, str]:
+    """(when to remind, the reminder's title): the morning of an interview, the day before a deadline."""
+    at = f" at {event.time}" if event.time else ""
+    if status == "interviewing":
+        due = datetime.combine(event.day, INTERVIEW_REMINDER)
+        if event.time:
+            start = datetime.combine(event.day, time.fromisoformat(event.time))
+            if start.time() <= EARLY:
+                due = start - timedelta(hours=1)
+        return due, f"Interview with {company} today{at}"
+    due = datetime.combine(event.day - timedelta(days=1), DEADLINE_REMINDER)
+    if status == "offer":
+        return due, f"Reply to {company}'s offer by tomorrow{at}"
+    return due, f"{company}'s online assessment is due tomorrow{at}"
+
+
+def _remind(conn: psycopg.Connection, status: str, company: str, event: Event, now: datetime) -> bool:
+    """Set the reminder unless its time has passed or the same one is already set (two emails, one interview)."""
+    due, title = reminder_for(status, company, event)
+    if due <= now:
+        return False
+    title = " ".join(title.split())[:300]
+    exists = conn.execute("SELECT 1 FROM reminders WHERE active AND title = %s AND due_at = %s",
+                          (title, reminders.aware(due))).fetchone()
+    if exists:
+        return False
+    reminders.create(conn, title, due, now=now)
+    return True
 
 
 # ── one scan ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -237,7 +333,7 @@ def scan(conn: psycopg.Connection, llm, gmail: gmail_mod.Gmail, *, now: datetime
 
 def _scan(conn, row, llm, gmail, now, stop, run) -> dict:
     today = now.date()
-    out: dict = {"status": "ok", "read": 0, "matched": 0, "suggested": 0}
+    out: dict = {"status": "ok", "read": 0, "matched": 0, "suggested": 0, "reminders": 0}
     try:
         params = tailor.params_for(row)
 
@@ -254,7 +350,7 @@ def _scan(conn, row, llm, gmail, now, stop, run) -> dict:
         return out
 
     since = _since(row, today, apps)
-    pending: list[tuple[str, tailor_mcp.Application, str, str, str]] = []
+    pending: list[tuple[str, tailor_mcp.Application, str, str, str, Event | None]] = []
     try:
         ids: list[str] = []
         for q in search_queries(apps, since):
@@ -272,11 +368,12 @@ def _scan(conn, row, llm, gmail, now, stop, run) -> dict:
                 _mark(conn, mid, "no_match")
                 continue
             out["matched"] += 1
-            app, status, reason = label(llm, msg, options)
+            app, status, reason, said = label(llm, msg, options)
             if app is None or status not in SUGGESTABLE:
                 _mark(conn, mid, status if app is not None else "none")
                 continue
-            pending.append((mid, app, status, reason, email_date(msg, today)))
+            event = event_when(said, msg, status, sent_at(msg, now))
+            pending.append((mid, app, status, reason, email_date(msg, today), event))
     except (GoogleAPIError, GoogleAuthError, gmail_mod.GmailError) as exc:
         tailor.record_error(conn, RuntimeError(f"Gmail: {exc}"))
         return {**out, "status": "failed", "error": f"Gmail: {exc}"}
@@ -293,21 +390,30 @@ def _scan(conn, row, llm, gmail, now, stop, run) -> dict:
         for mid, outcome in outcomes:
             _mark(conn, mid, outcome)
         out["suggested"] = sum(1 for _, outcome in outcomes if outcome == "created")
+        kept = {mid for mid, outcome in outcomes if outcome == "created"}
+        for mid, app, status, _, _, event in pending:
+            if mid in kept and event is not None and _remind(conn, status, app.company, event, now):
+                out["reminders"] += 1
     if out["status"] == "ok":
         conn.execute("UPDATE connections SET cursor = %s WHERE id = %s", (today.isoformat(), row["id"]))
         tailor.record_ok(conn)
     if out["suggested"]:
         n = out["suggested"]
-        conn.execute("INSERT INTO notifications (title) VALUES (%s)",
-                     (NOTIFY.format(n=n, ies="y" if n == 1 else "ies", it="it" if n == 1 else "them"),))
+        title = NOTIFY.format(n=n, ies="y" if n == 1 else "ies", it="it" if n == 1 else "them")
+        if out["reminders"]:
+            r = out["reminders"]
+            title += NOTIFY_REMINDERS.format(r=r, s="" if r == 1 else "s")
+        conn.execute("INSERT INTO notifications (title) VALUES (%s)", (title,))
     return out
 
 
 async def _suggest_all(session: tailor_mcp.Session, pending) -> list[tuple[str, str]]:
     done = []
-    for mid, app, status, reason, day in pending:
+    for mid, app, status, reason, day, event in pending:
         try:
-            outcome = await session.suggest_status(app.id, status, reason, mid, day)
+            outcome = await session.suggest_status(
+                app.id, status, reason, mid, day,
+                event.day.isoformat() if event else None, event.time if event else None)
         except tailor_mcp.TailorError as exc:
             if exc.kind != "tool_error":
                 raise

@@ -188,6 +188,20 @@ def _scan(text: str, now: datetime) -> tuple[When | None, list[tuple[int, int]]]
     return When(at, clock is not None), spans
 
 
+_ONE_DAYWORD = frozenset({"today", "tonight", "tomorrow", "tmrw"})
+
+
+def names_day(text: str) -> bool:
+    """Whether `text` names one particular day: a date, a weekday, today or tomorrow. A time alone, or a span like
+    "next week" or "in April", doesn't."""
+    t = text.lower()
+    for m in _DAYWORD.finditer(t):
+        w = " ".join(m["w"].split())
+        if w in _ONE_DAYWORD or w.endswith("day after tomorrow"):
+            return True
+    return any(p.search(t) for p in (_WEEKDAY, _ISO, _SLASH, _MONTH_DAY, _DAY_MONTH))
+
+
 def parse_when(text: str | None, now: datetime) -> When | None:
     """Find a date/time anywhere in `text`. None when there isn't one."""
     if not text:

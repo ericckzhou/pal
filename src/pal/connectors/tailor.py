@@ -36,6 +36,7 @@ REQUIRED_TOOLS = {
     "suggest_status": ("application_id", "status", "reason", "message_id", "email_date"),
 }
 STATUSES = ("assessment", "interviewing", "offer", "rejected")
+DATE_INPUTS = ("event_date", "event_time")  # newer Tailors take the date an email gives; older ones don't
 _OFF = re.compile(r"isn't letting pal in|Let pal suggest statuses", re.I)
 _PYTHONS = (("backend", ".venv", "Scripts", "python.exe"), ("backend", ".venv", "bin", "python"))
 
@@ -88,6 +89,12 @@ def server_params(folder: str) -> StdioServerParameters:
     )
 
 
+def _takes_dates(listed: types.ListToolsResult) -> bool:
+    tool = next((t for t in listed.tools if t.name == "suggest_status"), None)
+    props = ((tool.inputSchema or {}).get("properties") or {}) if tool is not None else {}
+    return all(k in props for k in DATE_INPUTS)
+
+
 def _check_contract(listed: types.ListToolsResult) -> None:
     tools = {t.name: t for t in listed.tools}
     for name, inputs in REQUIRED_TOOLS.items():
@@ -134,9 +141,10 @@ def parse_applications(data: dict) -> list[Application]:
 class Session:
     """One open tailor-mcp session. Methods are async; `run` below drives a whole session from a sync caller."""
 
-    def __init__(self, session: ClientSession, call_timeout: float) -> None:
+    def __init__(self, session: ClientSession, call_timeout: float, takes_dates: bool = False) -> None:
         self._session = session
         self._timeout = call_timeout
+        self.takes_dates = takes_dates  # whether this Tailor keeps the date an email gives
 
     async def _call(self, name: str, args: dict) -> dict:
         try:
@@ -150,13 +158,18 @@ class Session:
         return parse_applications(await self._call("list_applications", {"since": since} if since else {}))
 
     async def suggest_status(self, application_id: str, status: str, reason: str, message_id: str,
-                             email_date: str) -> str:
+                             email_date: str, event_date: str | None = None, event_time: str | None = None) -> str:
+        """`event_date` (YYYY-MM-DD) and `event_time` (HH:MM): the day the email gives for the step. Left out for a
+        Tailor that doesn't take them."""
         if status not in STATUSES:
             raise ValueError(f"status must be one of {', '.join(STATUSES)}")
-        data = await self._call("suggest_status", {
-            "application_id": application_id, "status": status, "reason": reason[:300],
-            "message_id": message_id, "email_date": email_date,
-        })
+        args = {"application_id": application_id, "status": status, "reason": reason[:300],
+                "message_id": message_id, "email_date": email_date}
+        if event_date and self.takes_dates:
+            args["event_date"] = event_date
+            if event_time:
+                args["event_time"] = event_time
+        data = await self._call("suggest_status", args)
         return str(data.get("outcome") or "")
 
 
@@ -179,7 +192,7 @@ def run(params: StdioServerParameters, work, *, start_timeout: float = START_TIM
                     raise TailorError("start_failed", f"Tailor didn't start within {start_timeout:g} s.") from None
                 _check_contract(listed)
                 try:
-                    return await work(Session(session, call_timeout))
+                    return await work(Session(session, call_timeout, _takes_dates(listed)))
                 except TailorError:
                     raise
                 except Exception as exc:  # the caller's own error: hand it back as it is, after the session closes
