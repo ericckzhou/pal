@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, Encryption, Status as StatusData, SyncHealth } from "./api";
 import Attention from "./Attention";
+import SuggestedTasks from "./SuggestedTasks";
 import { bytes, duration, num, relTime } from "./format";
 import { Icon } from "./Icon";
 import { View } from "./Sidebar";
@@ -94,6 +95,8 @@ export default function Status({ onOpenConversation, onView, onStatus, onAuthErr
 
   if (!data) return <section className="page">{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</section>;
   const c = data.counts;
+  const backupFailed = data.backups.health?.last?.ok === false;
+  const verify = data.backups.health?.verify ?? null;
   const backupAge = data.backups.latest_at ? (Date.now() - new Date(data.backups.latest_at).getTime()) / 3.6e6 : null;
 
   return (
@@ -121,11 +124,20 @@ export default function Status({ onOpenConversation, onView, onStatus, onAuthErr
           label="Backups"
           value={data.backups.latest_at ? relTime(data.backups.latest_at) : "None yet"}
           sub={
-            data.backups.plaintext > 0
-              ? `${data.backups.plaintext} not yet encrypted · next backup fixes this`
-              : `${data.backups.count} kept, encrypted · ${bytes(data.backups.latest_bytes)} latest`
+            backupFailed
+              ? "Last backup failed · see the warning above"
+              : data.backups.plaintext > 0
+                ? `${data.backups.plaintext} not yet encrypted · next backup fixes this`
+                : `${data.backups.count} kept, encrypted · ${bytes(data.backups.latest_bytes)} latest` +
+                  (verify ? ` · restore test ${verify.ok ? "passed" : "FAILED"} ${relTime(verify.at)}` : "")
           }
-          state={backupAge === null || backupAge > 36 || data.backups.plaintext > 0 ? "warn" : "ok"}
+          state={
+            backupFailed || verify?.ok === false
+              ? "bad"
+              : backupAge === null || backupAge > 36 || data.backups.plaintext > 0
+                ? "warn"
+                : "ok"
+          }
         />
         <Tile label="Disk free" value={bytes(data.disk_free)} sub="where backups are saved" />
         <Tile label="Active chats" value={String(c.active_chats)} sub="in the last 5 minutes" onClick={() => onView("sessions")} />
@@ -190,6 +202,7 @@ export default function Status({ onOpenConversation, onView, onStatus, onAuthErr
       )}
 
       <Attention onView={onView} onAuthError={onAuthError} />
+      <SuggestedTasks onOpenConversation={onOpenConversation} onAuthError={onAuthError} />
 
       <h3 className="section">Recent sessions</h3>
       {data.recent.length === 0 ? (

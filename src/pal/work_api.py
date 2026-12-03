@@ -8,7 +8,7 @@ import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
-from . import actions, conversations, project_overview, reminders, when, work
+from . import actions, chat_tasks, conversations, project_overview, project_summary, reminders, when, work
 from .api import require_session
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_session)])
@@ -154,6 +154,22 @@ def update_project(project_id: UUID, body: ProjectPatch, request: Request) -> di
         return _found(project, "Project")
 
 
+class AcceptSummary(BaseModel):
+    text: str | None = Field(default=None, max_length=2000)  # the owner's edit of the draft; null = as drafted
+
+
+@router.post("/projects/{project_id}/summary-suggestion/accept")
+def accept_summary(project_id: UUID, body: AcceptSummary, request: Request) -> dict:
+    with _pool(request) as conn:
+        return _found(project_summary.accept(conn, project_id, body.text), "Suggested summary")
+
+
+@router.post("/projects/{project_id}/summary-suggestion/dismiss")
+def dismiss_summary(project_id: UUID, request: Request) -> dict:
+    with _pool(request) as conn:
+        return _found(project_summary.dismiss(conn, project_id), "Project")
+
+
 @router.delete("/projects/{project_id}", status_code=204)
 def delete_project(project_id: UUID, request: Request) -> Response:
     with _pool(request) as conn:
@@ -294,6 +310,13 @@ def snooze(notification_id: UUID, body: Snooze, request: Request) -> dict:
 def list_proposals(conv_id: UUID, request: Request) -> list[dict]:
     with _pool(request) as conn:
         return actions.pending(conn, conv_id)
+
+
+@router.get("/proposals/suggested")
+def suggested_proposals(request: Request) -> list[dict]:
+    """Tasks pal found in chats after they ended, waiting for the owner (shown on the Status page)."""
+    with _pool(request) as conn:
+        return chat_tasks.suggested(conn)
 
 
 @router.post("/proposals/{proposal_id}/confirm")

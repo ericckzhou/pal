@@ -8,7 +8,7 @@ from psycopg.rows import dict_row
 
 from . import db
 
-PROJECT_COLS = "id, name, summary, status, created_at, updated_at"
+PROJECT_COLS = "id, name, summary, status, created_at, updated_at, summary_suggestion, summary_suggested_at"
 TASK_COLS = "t.id, t.project_id, p.name AS project, t.title, t.status, t.stage, t.due_date, t.created_at, t.done_at"
 NOTE_COLS = "n.id, n.project_id, p.name AS project, n.kind, n.text, n.created_at, n.updated_at"
 CARD_TASKS = 6
@@ -84,10 +84,11 @@ def update_project(conn: psycopg.Connection, project_id: UUID, *, name=None, sum
     return _one(
         conn,
         f"""UPDATE projects SET name = COALESCE(%s, name), summary = COALESCE(%s, summary),
+                   summary_set_at = CASE WHEN %s::text IS NULL THEN summary_set_at ELSE now() END,
                    status = COALESCE(%s, status), updated_at = now()
             WHERE id = %s RETURNING {PROJECT_COLS}""",
         (clean(name, 80) if name is not None else None, summary.strip()[:2000] if summary is not None else None,
-         status, project_id),
+         summary, status, project_id),
     )
 
 

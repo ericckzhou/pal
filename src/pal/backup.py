@@ -1,13 +1,11 @@
-"""S11: nightly pg_dump into a folder outside the repo, rotation, and a restore check.
+"""S11: pg_dump into a folder outside the repo, rotation, and a restore check. The nightly schedule is in backup_health.
 
 Hardening: every dump is encrypted with the backup key (see backup_crypto) before it touches the disk."""
 
 import logging
 import os
 import subprocess
-import threading
-import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from . import backup_crypto
@@ -90,23 +88,3 @@ def restore_check(dump_path: Path, key: bytes | None, source_db: str = "pal") ->
         _psql("postgres", f"DROP DATABASE IF EXISTS {RESTORE_DB} WITH (FORCE)")
     tables = {t: (source.get(t, -1), restored.get(t, -1)) for t in source.keys() | restored.keys()}
     return {"ok": all(a == b for a, b in tables.values()), "tables": tables}
-
-
-def start_nightly(backup_dir: Path, db_name: str, keep: int, hour: int = 3) -> threading.Thread:
-    """The key is read from the secret store on each run, so a key restored later is picked up."""
-    def loop() -> None:
-        while True:
-            now = datetime.now()
-            target = now.replace(hour=hour, minute=0, second=0, microsecond=0)
-            if target <= now:
-                target += timedelta(days=1)
-            time.sleep((target - now).total_seconds())
-            try:
-                path = run_backup(backup_dir, backup_crypto.load_key(), db_name, keep)
-                log.info("nightly backup written: %s", path)
-            except Exception:
-                log.exception("nightly backup failed")
-
-    thread = threading.Thread(target=loop, name="pal-nightly-backup", daemon=True)
-    thread.start()
-    return thread

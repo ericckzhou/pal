@@ -97,14 +97,19 @@ def cmd_set_password(settings: Settings) -> None:
 
 
 def cmd_backup(settings: Settings, check: bool) -> None:
+    from . import backup_health
     from .backup import restore_check, run_backup
     from .backup_crypto import load_key
 
     key = load_key()
     path = run_backup(settings.backup_dir, key, settings.db_name, settings.backup_keep)
     print(f"Encrypted backup written: {path}")
+    with psycopg.connect(dsn(settings), autocommit=True) as conn:  # clears a failed-backup warning on Status
+        backup_health.record(conn, ok=True)
     if check:
         report = restore_check(path, key, settings.db_name)
+        with psycopg.connect(dsn(settings), autocommit=True) as conn:
+            backup_health.record_verify(conn, path.name, report)
         for table, (src, restored) in sorted(report["tables"].items()):
             print(f"  {table:20} source={src:<6} restored={restored}")
         print("Restore check:", "OK" if report["ok"] else "MISMATCH")

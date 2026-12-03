@@ -47,6 +47,10 @@ class Settings:
     memory_idle_minutes: int = 15  # a conversation this quiet counts as ended; pal then proposes memories
     brief_hour: int = 8  # local hour the morning brief goes out; 0 = off
     rescan_minutes: int = 30  # how often added folders are checked for new or changed files; 0 = off
+    memory_expire_days: int = 30  # unreviewed memory suggestions are deleted after this; 0 = never
+    memory_stale_days: int = 180  # saved memories unused this long are listed for review; 0 = off
+    chat_tasks: str = "on"  # suggest tasks from chats that went quiet ("on" | "off")
+    summary_suggest: str = "on"  # draft updated project summaries once a day ("on" | "off")
     sync_minutes: int = 15  # how often connected services (Google Calendar, Drive) are synced; 0 = off
 
     @classmethod

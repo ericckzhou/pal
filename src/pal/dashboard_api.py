@@ -17,7 +17,7 @@ from fastapi.responses import PlainTextResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, field_validator
 
-from . import auth, claude, encryption, logbuffer, reminders, reread, settings_store
+from . import auth, backup_health, claude, encryption, logbuffer, reminders, reread, settings_store
 from .api import require_owner, require_session
 from .backup import backup_files
 from .config import Settings
@@ -97,6 +97,11 @@ def pressure(disk_free: int | None, memory: tuple[float, int] | None, ollama_up:
     if memory is not None and not _memory_critical(memory) and (memory[0] < 0.05 or memory[1] < 1536 * 1024**2):
         out.append({"level": "elevated", "kind": "memory", "message": "This PC is low on memory; replies may be slow."})
     return out
+
+
+def _by_level(warnings: list[dict]) -> list[dict]:
+    """Critical first; the order within a level is kept."""
+    return sorted(warnings, key=lambda w: w["level"] != "critical")
 
 
 SYNC_STALE = timedelta(hours=6)  # well past the background sync interval, so one slow run doesn't warn
@@ -188,7 +193,11 @@ def status(request: Request, session: auth.Session = Depends(require_session)) -
         ollama = {"up": True, "installed": installed, "error": None}
     except (LLMError, AttributeError) as exc:
         ollama = {"up": False, "installed": [], "error": str(exc)[:200]}
+    backups = _backups(settings)
+    latest = datetime.fromisoformat(backups["latest_at"]) if backups["latest_at"] else None
     with state.pool.connection() as conn:
+        backup_warnings = backup_health.warnings(conn, latest)
+        backups["health"] = backup_health.status(conn)
         counts = _rows(conn, """SELECT
             (SELECT count(*) FROM conversations) AS conversations,
             (SELECT count(*) FROM messages) AS messages,
@@ -210,7 +219,6 @@ def status(request: Request, session: auth.Session = Depends(require_session)) -
         syncs, sync_warnings = sync_health(_rows(conn, "SELECT service, enabled, last_ok_at, last_error, created_at "
                                                        "FROM connections WHERE provider = 'google' ORDER BY service"), datetime.now(UTC))
     enc = encryption.current()
-    backups = _backups(settings)
     disk = _disk_free(settings.backup_dir)
     if session.is_owner_pc:
         backups["dir"] = str(settings.backup_dir)
@@ -225,8 +233,8 @@ def status(request: Request, session: auth.Session = Depends(require_session)) -
         "counts": counts,
         "backups": backups,
         "disk_free": disk,
-        "pressure": pressure(disk, _memory_available(), ollama["up"])
-                    + [w for w in [encryption_warning(enc, acked)] if w] + sync_warnings,
+        "pressure": _by_level(pressure(disk, _memory_available(), ollama["up"]) + backup_warnings
+                              + [w for w in [encryption_warning(enc, acked)] if w] + sync_warnings),
         "connections": syncs,
         "encryption": {**enc, "acknowledged": acked} if enc else None,
         "recent": recent,

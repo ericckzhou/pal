@@ -56,6 +56,18 @@ FIELDS: tuple[Field, ...] = (
     Field("rescan_minutes", "Check added folders every (minutes, 0 = off)", "automation", "int",
           "New and changed files in folders you added on the Documents page are picked up on their own. "
           "Files deleted from disk stay in pal until you remove them.", 0, 1440),
+    Field("memory_expire_days", "Drop unreviewed memory suggestions after (days, 0 = never)", "automation", "int",
+          "Suggested memories you haven't saved or rejected by then are deleted. Saved memories are never "
+          "deleted on their own.", 0, 365),
+    Field("memory_stale_days", "List memories unused for (days, 0 = off)", "automation", "int",
+          "Saved memories no reply has used for this long appear on the Memory page's Unused tab, for you to "
+          "keep or delete. Pinned memories never do.", 0, 3650),
+    Field("chat_tasks", "Suggest tasks from ended chats", "automation", "choice",
+          "When a chat goes quiet, the local model reads what you wrote for things you said you'd do and "
+          "suggests them as tasks. Nothing is added until you confirm.", choices=("on", "off")),
+    Field("summary_suggest", "Suggest updated project summaries", "automation", "choice",
+          "Once a day, for projects with new activity, the local model drafts a fresh summary. Yours stays "
+          "until you accept the draft.", choices=("on", "off")),
     Field("sync_minutes", "Sync connected services every (minutes, 0 = off)", "automation", "int",
           "Connected Google Calendar and Drive are brought up to date on their own. Gmail is never copied into "
           "pal; it is only searched when you ask.", 0, 1440),

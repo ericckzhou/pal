@@ -1,9 +1,13 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, Memory, MemoryKind, MemoryPatch, MemoryStatus, Project } from "./api";
+import { relTime } from "./format";
 import ProjectSelect, { useProjects } from "./ProjectSelect";
 
 const KINDS: MemoryKind[] = ["fact", "preference", "person", "project", "decision"];
-const EMPTY: Record<MemoryStatus, string> = {
+type Tab = MemoryStatus | "unused";
+type Listed = Memory & { last_touch?: string };
+const EMPTY: Record<Tab, string> = {
+  unused: "Every saved memory has been used recently.",
   proposed: "No suggestions waiting.",
   confirmed: "No memories yet. Try “remember that …” in a chat.",
   replaced: "Nothing replaced yet.",
@@ -18,14 +22,14 @@ type Props = {
 };
 
 export default function MemoryView({ embedded = false, projectId = null, onOpenConversation, onInboxChanged, onAuthError }: Props) {
-  const [tab, setTab] = useState<MemoryStatus>("proposed");
-  const [items, setItems] = useState<Memory[]>([]);
+  const [tab, setTab] = useState<Tab>("proposed");
+  const [items, setItems] = useState<Listed[]>([]);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const projects = useProjects();
 
   const load = useCallback(() => {
-    api.memories(tab, query).then(setItems).catch(onAuthError);
+    (tab === "unused" ? api.unusedMemories() : api.memories(tab, query)).then(setItems).catch(onAuthError);
   }, [tab, query, onAuthError]);
 
   useEffect(() => {
@@ -46,7 +50,7 @@ export default function MemoryView({ embedded = false, projectId = null, onOpenC
   };
 
   // Suggestions are rarely tagged yet, so the inbox always shows them all; saved memories follow the project.
-  const shown = projectId && tab === "confirmed" ? items.filter((m) => m.project_id === projectId) : items;
+  const shown = projectId && (tab === "confirmed" || tab === "unused") ? items.filter((m) => m.project_id === projectId) : items;
 
   return (
     <section className={embedded ? "embedded" : "memory"}>
@@ -61,6 +65,9 @@ export default function MemoryView({ embedded = false, projectId = null, onOpenC
           </button>
           <button role="tab" aria-selected={tab === "replaced"} onClick={() => setTab("replaced")}>
             Replaced
+          </button>
+          <button role="tab" aria-selected={tab === "unused"} onClick={() => setTab("unused")}>
+            Unused
           </button>
         </div>
       </header>
@@ -78,6 +85,12 @@ export default function MemoryView({ embedded = false, projectId = null, onOpenC
       )}
       {tab === "replaced" && (
         <p className="muted small">Out-of-date memories. pal no longer uses them; restore one to put it back.</p>
+      )}
+      {tab === "unused" && (
+        <p className="muted small">
+          Saved memories no reply has used in a long time. Keep the ones that still matter; nothing here is deleted unless
+          you delete it.
+        </p>
       )}
       {error && <p className="error">{error}</p>}
 
@@ -97,6 +110,7 @@ export default function MemoryView({ embedded = false, projectId = null, onOpenC
             onKeepBoth={() => act(() => api.keepBothMemories(m.id))}
             onReplaceWith={(text) => act(() => api.replaceMemoryWith(m.id, text))}
             onRestore={() => act(() => api.restoreMemory(m.id))}
+            onKeep={tab === "unused" ? () => act(() => api.keepMemory(m.id)) : undefined}
             onOpenConversation={onOpenConversation}
           />
         ))}
@@ -140,7 +154,7 @@ function KindSelect({ value, onChange }: { value: MemoryKind; onChange: (k: Memo
 }
 
 type ItemProps = {
-  m: Memory;
+  m: Listed;
   projects: Project[];
   onSave: (patch: MemoryPatch) => void;
   onConfirm: () => void;
@@ -149,11 +163,12 @@ type ItemProps = {
   onKeepBoth: () => void;
   onReplaceWith: (text: string) => void;
   onRestore: () => void;
+  onKeep?: () => void; // on the Unused tab
   onOpenConversation: (id: string) => void;
 };
 
 function MemoryItem(props: ItemProps) {
-  const { m, projects, onSave, onConfirm, onDelete, onReplaceWith, onRestore, onOpenConversation } = props;
+  const { m, projects, onSave, onConfirm, onDelete, onReplaceWith, onRestore, onKeep, onOpenConversation } = props;
   // "edit" fixes this memory in place; "update" saves a new version and moves this one to Replaced.
   const [editing, setEditing] = useState<false | "edit" | "update">(false);
   const [text, setText] = useState(m.text);
@@ -199,8 +214,16 @@ function MemoryItem(props: ItemProps) {
             source
           </button>
         )}
+        {m.last_touch && <span className="muted">last used or saved {relTime(m.last_touch)}</span>}
         <span className="spacer" />
-        {replaced ? (
+        {onKeep ? (
+          <>
+            <button className="primary small" onClick={onKeep} title="Still true and useful: take it off this list">
+              Keep
+            </button>
+            <DeleteButton confirming={confirmDelete} setConfirming={setConfirmDelete} onDelete={onDelete} />
+          </>
+        ) : replaced ? (
           <>
             <button className="small" onClick={onRestore} title="Use this memory again">
               Restore

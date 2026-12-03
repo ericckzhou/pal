@@ -19,7 +19,7 @@ flowchart LR
         TS["Tailscale Serve<br/>HTTPS on the tailnet"]
         subgraph pal["pal process (FastAPI + uvicorn) :8765"]
             API["HTTP API + web app"]
-            BG["Background loops<br/>embed · memory · reminders · rescan"]
+            BG["Background loops<br/>embed · memory · reminders · rescan · backup"]
         end
         PG[("PostgreSQL 18 + pgvector<br/>Docker :5432")]
         OL["Ollama :11434<br/>qwen3.5:4b · nomic-embed-text"]
@@ -124,14 +124,15 @@ When the chat uses Claude, the retrieval and project card steps are skipped by d
 
 ### Background work
 
-Four loops start with the server ([src/pal/app.py](src/pal/app.py)). Each runs its blocking work in a thread and logs failures instead of crashing the server.
+Five loops start with the server ([src/pal/app.py](src/pal/app.py)). Each runs its blocking work in a thread and logs failures instead of crashing the server.
 
 | Loop | Every | What it does |
 |---|---|---|
 | Embed | 5 s | Gives new document chunks, memories and messages a vector. Backs off for a minute while Ollama is down. |
-| Memory | 60 s | Finds conversations that have been quiet for 15 minutes and asks the model to suggest memories. They're stored as *proposed*. |
+| Memory | 60 s | Finds conversations that have been quiet for 15 minutes and asks the model to suggest memories. They're stored as *proposed*. In the same tick: suggests tasks from what you wrote in those chats ([chat_tasks.py](src/pal/chat_tasks.py), proposals only); once a day, drops memory suggestions nobody reviewed and suggests merging near-identical saved memories ([memory_cleanup.py](src/pal/memory_cleanup.py)); and once a day, drafts updated summaries for projects with new activity ([project_summary.py](src/pal/project_summary.py), never applied on its own). |
 | Reminders | 30 s | Sends due reminders, makes the weekly digest on Monday mornings, and sends the morning brief once a day. |
 | Folder rescan | 30 min (configurable) | Re-reads files in added folders that changed since pal stored them. |
+| Backup | checks every 10 min | Takes the nightly backup when the last 03:00 slot was missed (the PC was off, too), records the outcome for Status, and on Sundays restores the new backup into a scratch database to compare row counts ([backup_health.py](src/pal/backup_health.py)). A failure sends one notification. |
 
 Slow, optional jobs such as re-reading old PDFs with Docling never start by themselves. You start them from the Documents page, which shows progress and lets you stop them.
 

@@ -121,9 +121,16 @@ def restore(conn: psycopg.Connection, old_id: UUID) -> dict | None:
 
 
 def keep_both(conn: psycopg.Connection, new_id: UUID) -> dict | None:
-    """Dismiss a suggestion: both memories stay in use."""
+    """Dismiss a suggestion: both memories stay in use, and both count as reviewed, so the daily duplicate check
+    (memory_cleanup) doesn't suggest the same pair again."""
     conn.execute(
-        "UPDATE memories SET replaces_id = NULL, replace_state = NULL WHERE id = %s AND replace_state = 'suggested'",
+        """UPDATE memories SET reviewed_at = now()
+           WHERE id IN (SELECT replaces_id FROM memories WHERE id = %s AND replace_state = 'suggested')""",
+        (new_id,),
+    )
+    conn.execute(
+        """UPDATE memories SET replaces_id = NULL, replace_state = NULL, reviewed_at = now()
+           WHERE id = %s AND replace_state = 'suggested'""",
         (new_id,),
     )
     return memory.get(conn, new_id)

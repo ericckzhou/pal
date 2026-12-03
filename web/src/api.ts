@@ -123,6 +123,7 @@ export type Project = {
   summary: string;
   status: "active" | "archived";
   updated_at?: string;
+  summary_suggestion?: string | null; // drafted by pal from recent activity; never used until accepted
   // From the project list only.
   open_tasks?: number;
   overdue?: number;
@@ -248,7 +249,13 @@ export type ProposalPayload = {
   rrule: string | null;
   repeat: string;
 };
-export type Proposal = { id: string; conversation_id: string; action: "create_task" | "set_reminder"; payload: ProposalPayload };
+export type Proposal = {
+  id: string;
+  conversation_id: string;
+  action: "create_task" | "set_reminder";
+  payload: ProposalPayload;
+  conversation_title?: string | null; // on the Status page's suggested tasks
+};
 export type ProposalEdits = Partial<Pick<ProposalPayload, "title" | "due_date" | "at" | "rrule" | "project_id">>;
 
 export type Me = {
@@ -359,7 +366,14 @@ export type Status = {
     devices: number;
     tokens_24h: number;
   };
-  backups: { count: number; plaintext: number; latest_at: string | null; latest_bytes: number | null; dir?: string };
+  backups: {
+    count: number;
+    plaintext: number;
+    latest_at: string | null;
+    latest_bytes: number | null;
+    dir?: string;
+    health?: { last: BackupRun | null; verify: (BackupRun & { file?: string }) | null };
+  };
   disk_free: number | null;
   pressure: Pressure[];
   encryption: Encryption | null;
@@ -448,6 +462,7 @@ export type DocProcessing = {
 
 export const api = {
   attention: () => call<Attention>("/api/attention"),
+  suggestedTasks: () => call<Proposal[]>("/api/proposals/suggested"),
   stillOnIt: (taskId: string) => call(`/api/tasks/${taskId}/still-on-it`, { method: "POST" }),
   digests: () => call<DigestRow[]>("/api/digests"),
   digest: (id: string) => call<Digest>(`/api/digests/${id}`),
@@ -476,6 +491,8 @@ export const api = {
   memories: (status: MemoryStatus, q = "") =>
     call<Memory[]>(`/api/memories?status=${status}&q=${encodeURIComponent(q)}`),
   inboxCount: () => call<{ count: number }>("/api/memories/inbox-count"),
+  unusedMemories: () => call<(Memory & { last_touch: string })[]>("/api/memories/unused"),
+  keepMemory: (id: string) => call<Memory>(`/api/memories/${id}/keep`, { method: "POST" }),
   addMemory: (m: { text: string; kind: MemoryKind; pinned: boolean; project_id: string | null }) =>
     call<Memory>("/api/memories", { method: "POST", body: JSON.stringify(m) }),
   editMemory: (id: string, patch: MemoryPatch) =>
@@ -512,6 +529,9 @@ export const api = {
   projects: (archived = false) => call<Project[]>(`/api/projects?archived=${archived}`),
   project: (id: string) => call<Project>(`/api/projects/${id}`),
   addProject: (name: string, summary = "") => call<Project>("/api/projects", { method: "POST", body: JSON.stringify({ name, summary }) }),
+  acceptSummary: (id: string, text: string | null = null) =>
+    call<Project>(`/api/projects/${id}/summary-suggestion/accept`, { method: "POST", body: JSON.stringify({ text }) }),
+  dismissSummary: (id: string) => call<Project>(`/api/projects/${id}/summary-suggestion/dismiss`, { method: "POST" }),
   editProject: (id: string, patch: Partial<Pick<Project, "name" | "summary" | "status">>) =>
     call<Project>(`/api/projects/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteProject: (id: string) => call<void>(`/api/projects/${id}`, { method: "DELETE" }),
@@ -618,3 +638,5 @@ export async function* streamReply(convId: string, content: string): AsyncGenera
     for (const line of lines) if (line.trim()) yield JSON.parse(line) as StreamEvent;
   }
 }
+
+export type BackupRun = { ok: boolean; at: string; error: string | null };
