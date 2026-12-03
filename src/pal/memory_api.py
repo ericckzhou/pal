@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
-from . import conversations, embed, memory, memory_replace
+from . import conversations, embed, memory, memory_cleanup, memory_replace
 from .api import require_session
 from .llm import LLMError
 from .work_api import _check_project
@@ -68,6 +68,20 @@ def list_memories(
 ) -> list[dict]:
     with request.app.state.pool.connection() as conn:
         return memory.list_memories(conn, status, q[:500])
+
+
+@router.get("/memories/unused")
+def unused_memories(request: Request) -> list[dict]:
+    """Saved memories no reply has used for a while (Settings > memory_stale_days), for the owner to review."""
+    with request.app.state.pool.connection() as conn:
+        return memory_cleanup.unused(conn, request.app.state.settings.memory_stale_days)
+
+
+@router.post("/memories/{memory_id}/keep")
+def keep_memory(memory_id: UUID, request: Request) -> dict:
+    """Take a memory off the unused list; it's listed again only after another full period unused."""
+    with request.app.state.pool.connection() as conn:
+        return _found(memory_cleanup.keep(conn, memory_id))
 
 
 @router.get("/memories/inbox-count")

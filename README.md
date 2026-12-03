@@ -28,6 +28,15 @@ You use pal in a web browser, either on the PC itself or on your phone or laptop
 
 **Morning brief and weekly digest.** Each morning pal sends one notification listing what's due that day (nothing on empty days). Every Monday it writes a digest: what you finished last week and what's due this week. It's built by plain database queries, not the AI, so it never makes anything up. The Status page has an **Attention** list of tasks and projects that have gone quiet, each with a "Still on it" button. The brief's hour and the folder rescan interval are set under Schedule > Automations (0 turns either off).
 
+**Upkeep suggestions.** These run in the background and never change anything until you say so:
+- When a chat goes quiet, pal looks for things you said you'd do ("I'll send Sam the draft Friday") and lists them under **Suggested tasks** on the Status page.
+- Once a day, projects with new activity get a drafted summary on their page, with **Use this**, **Edit** and **Dismiss** buttons.
+- Memory suggestions you never reviewed are dropped after 30 days.
+- Saved memories no reply has used for 180 days appear on the Memory page's **Unused** tab, where you can keep or delete them.
+- Near-identical memories are offered for merging.
+
+Each of these can be changed or turned off under Schedule > Automations.
+
 **You stay in charge.** The AI can *suggest* a task or a reminder, but it is only created once you confirm it. You can also create them yourself with `/task`, `/remind`, `/note`, `/decision` and `/project`.
 
 **Dashboard.** See status, sessions, your schedule, usage, logs and settings.
@@ -54,7 +63,7 @@ pal treats the PC it runs on as trusted, and everything else as untrusted.
 - **No passwords in files.** The database password and API keys are kept in Windows Credential Manager (with Docker, in a private folder outside the project). Your pal password is stored only as a secure hash.
 - **Protected against common web attacks.** pal checks where every request comes from and refuses anything unexpected.
 - **The AI can't act on its own.** Anything the AI produces (memories, tasks, reminders) waits for your approval. Text inside your documents is treated as content to read, never as instructions to follow.
-- **Encrypted nightly backups.** pal backs up its database every night, encrypts the backup and keeps the 14 most recent in `%LOCALAPPDATA%\pal\backups`.
+- **Encrypted nightly backups.** pal backs up its database every night, encrypts the backup and keeps the 14 most recent in `%LOCALAPPDATA%\pal\backups`. If the PC was off at 03:00, the backup runs as soon as pal is back. Every Sunday pal restores the new backup into a scratch database to check it can be read back. A failed backup or restore test shows on the Status page and sends one notification.
 - **Encrypted copies of uploaded PDFs.** So a better PDF reader can re-read them later, pal keeps uploaded PDFs encrypted with the same key in `%LOCALAPPDATA%\pal\uploads`. Deleting a document deletes its copy.
 
 > **Important:** run `uv run pal backup-key --show` once and keep the key somewhere safe and offline. If you reinstall Windows without it, your backups and kept uploads can't be opened.

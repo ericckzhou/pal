@@ -16,7 +16,9 @@ from psycopg_pool import ConnectionPool
 
 from . import (
     api,
+    backup_health,
     brief,
+    chat_tasks,
     claude,
     connections_api,
     dashboard_api,
@@ -30,7 +32,9 @@ from . import (
     logbuffer,
     memory,
     memory_api,
+    memory_cleanup,
     memory_replace,
+    project_summary,
     reminders,
     reread,
     review,
@@ -41,7 +45,6 @@ from . import (
     work_api,
 )
 from .auth import LoginLimiter
-from .backup import start_nightly
 from .config import Settings, dsn
 from .connectors import gcal, gdrive  # noqa: F401  (register the Google connectors)
 from .connectors import sync as connector_sync
@@ -104,6 +107,27 @@ async def _memory_loop(app: FastAPI, idle_minutes: int) -> None:
                 log.info("suggested %d memory replacements", r)
         except Exception:
             log.exception("memory tick failed")
+        if app.state.settings.chat_tasks == "on":
+            try:
+                t = await app.state.jobs.run(chat_tasks.scan_idle, app.state.pool, app.state.llm, idle_minutes)
+                if t:
+                    log.info("suggested %d tasks from ended chats", t)
+            except Exception:
+                log.exception("task scan failed")
+        try:
+            done = await app.state.jobs.run(memory_cleanup.tick, app.state.pool, app.state.settings.memory_expire_days)
+            if done and (done["expired"] or done["duplicates"]):
+                log.info("memory cleanup: %d old suggestions dropped, %d duplicates suggested",
+                         done["expired"], done["duplicates"])
+        except Exception:
+            log.exception("memory cleanup failed")
+        if app.state.settings.summary_suggest == "on":
+            try:
+                made = await app.state.jobs.run(project_summary.tick, app.state.pool, app.state.llm)
+                if made:
+                    log.info("drafted %d project summaries", made)
+            except Exception:
+                log.exception("project summary drafts failed")
 
 
 async def _embed_loop(app: FastAPI) -> None:
@@ -223,7 +247,7 @@ def create_app(settings: Settings | None = None, llm=None, start_background: boo
         app.state.jobs = BackgroundJobs()
         tasks: list[asyncio.Task] = []
         if start_background:
-            start_nightly(live.backup_dir, live.db_name, live.backup_keep)
+            backup_health.start(live.backup_dir, live.db_name, live.backup_keep, app.state.pool)
             encryption.start_check()
             tasks.append(asyncio.create_task(_memory_loop(app, live.memory_idle_minutes)))
             tasks.append(asyncio.create_task(_embed_loop(app)))

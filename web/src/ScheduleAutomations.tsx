@@ -7,7 +7,7 @@ type Props = { onAuthError: (err: unknown) => void };
 // Built-in jobs pal runs on its own. Their timing lives in the "automation" settings group (PC only).
 export default function ScheduleAutomations({ onAuthError }: Props) {
   const [fields, setFields] = useState<SettingField[]>([]);
-  const [draft, setDraft] = useState<Record<string, number | "">>({});
+  const [draft, setDraft] = useState<Record<string, number | string>>({});
   const [busyKey, setBusyKey] = useState("");
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
@@ -15,7 +15,7 @@ export default function ScheduleAutomations({ onAuthError }: Props) {
   const load = (r: SettingsReport) => {
     const auto = r.fields.filter((f) => f.group === "automation");
     setFields(auto);
-    setDraft(Object.fromEntries(auto.map((f) => [f.key, f.value as number])));
+    setDraft(Object.fromEntries(auto.map((f) => [f.key, f.value as number | string])));
   };
 
   useEffect(() => {
@@ -47,7 +47,7 @@ export default function ScheduleAutomations({ onAuthError }: Props) {
       {fields.map((f) => {
         const v = draft[f.key];
         const dirty = v !== f.value;
-        const off = f.value === 0;
+        const off = f.value === 0 || f.value === "off";
         return (
           <div key={f.key} className="setting">
             <div className="setting-text">
@@ -61,14 +61,24 @@ export default function ScheduleAutomations({ onAuthError }: Props) {
               <p className="muted small">{f.help}</p>
             </div>
             <div className="setting-input">
-              <input
-                id={`auto-${f.key}`}
-                type="number"
-                min={f.minimum ?? undefined}
-                max={f.maximum ?? undefined}
-                value={String(v)}
-                onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value === "" ? "" : Number(e.target.value) })}
-              />
+              {f.kind === "choice" ? (
+                <select id={`auto-${f.key}`} value={String(v)} onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}>
+                  {(f.choices ?? []).map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id={`auto-${f.key}`}
+                  type="number"
+                  min={f.minimum ?? undefined}
+                  max={f.maximum ?? undefined}
+                  value={String(v)}
+                  onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value === "" ? "" : Number(e.target.value) })}
+                />
+              )}
               <button className="small" onClick={() => save(f)} disabled={!dirty || v === "" || busyKey === f.key}>
                 <Icon name="check" size={14} /> Save
               </button>

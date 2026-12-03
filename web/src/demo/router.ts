@@ -133,6 +133,8 @@ const routes: [string, RegExp, Handler][] = [
   ["PUT", /^settings$/, ({ body }) => saveSettings(body)],
   ["DELETE", /^settings\/([\w-]+)$/, ({ m }) => saveSettings({ [m[1]]: state.settings.find((f) => f.key === m[1])?.default })],
   ["GET", /^attention$/, () => v.attention(state)],
+  ["GET", /^proposals\/suggested$/, () => []],
+  ["GET", /^memories\/unused$/, () => []],
   ["GET", /^digests$/, () => v.digestRows(digestRead)],
   ["POST", /^digests\/generate$/, () => v.digestRows(digestRead)[0]],
   ["GET", /^digests\/([\w-]+)$/, ({ m }) => v.digest(state, find(v.digestRows(digestRead), m[1], "Digest"))],

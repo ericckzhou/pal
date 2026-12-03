@@ -66,6 +66,7 @@ export default function ProjectDetail(props: Props) {
                 Add a summary so pal knows what this project is about
               </button>
             )}
+            {project.summary_suggestion && <SuggestedSummary project={project} act={act} />}
           </div>
           <div className="hero-actions">
             <button className="small" onClick={() => setEditing(true)}>
@@ -194,6 +195,39 @@ function ProjectMenu({ archived, onArchive, onDelete }: { archived: boolean; onA
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** A summary pal drafted from the project's recent tasks, notes and chats. Used only once accepted. */
+function SuggestedSummary({ project, act }: { project: Project; act: Act }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(project.summary_suggestion ?? "");
+  return (
+    <div className="memory-link suggestion small" role="group" aria-label="Suggested summary">
+      {editing ? (
+        <textarea rows={3} value={text} maxLength={2000} onChange={(e) => setText(e.target.value)} aria-label="Edit suggested summary" />
+      ) : (
+        <span>
+          <strong>Updated summary suggested:</strong> {project.summary_suggestion}
+        </span>
+      )}
+      <span className="spacer" />
+      <button
+        className="primary small"
+        disabled={editing && !text.trim()}
+        onClick={() => act(() => api.acceptSummary(project.id, editing ? text.trim() : null))}
+      >
+        {editing ? "Save" : "Use this"}
+      </button>
+      {!editing && (
+        <button className="small" onClick={() => setEditing(true)}>
+          Edit
+        </button>
+      )}
+      <button className="small" onClick={() => act(() => api.dismissSummary(project.id))} title="Keep the current summary">
+        Dismiss
+      </button>
     </div>
   );
 }
