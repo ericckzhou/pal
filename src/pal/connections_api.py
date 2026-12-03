@@ -13,10 +13,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import calendar, egress, reminders, starcall
+from . import calendar, egress, jobmail, reminders, starcall, tailor
 from .api import is_local, require_owner, require_session
 from .config import in_container
 from .connectors import drive_folders, google, google_auth, google_web, hosts, store, sync
+from .connectors import gmail as gmail_mod
 from .connectors.google_cli import DISCLOSURE
 
 router = APIRouter(prefix="/api/connections", dependencies=[Depends(require_owner)])
@@ -48,6 +49,14 @@ class StarcallPatch(BaseModel):
     enabled: bool
 
 
+class TailorSetup(BaseModel):
+    folder: str = Field(min_length=1, max_length=tailor.tailor_mcp.FOLDER_MAX + 10)  # room for quotes and spaces
+
+
+class TailorPatch(BaseModel):
+    enabled: bool
+
+
 def _services() -> list[dict]:
     """What can be connected, and the terminal command that also does it (the page has a sign-in button)."""
     docker = in_container()
@@ -66,10 +75,12 @@ def list_connections(request: Request) -> dict:
     with request.app.state.pool.connection() as conn:
         rows = [_public(r) for r in store.list_all(conn)]
         library = _starcall_card(request, conn)
+        applications = _tailor_card(request, conn)
     client_cmd = ("bash scripts/pal-docker.sh google-client client.json" if in_container()
                   else "pal google-client --set client.json")
     return {"connections": rows, "google_client": google_auth.load_client() is not None, "client_command": client_cmd,
-            "services": _services(), "signin": _sign_ins(request).pop_outcome(), "starcall": library}
+            "services": _services(), "signin": _sign_ins(request).pop_outcome(), "starcall": library,
+            "tailor": applications}
 
 
 def _starcall_card(request: Request, conn: psycopg.Connection) -> dict:
@@ -121,6 +132,64 @@ def starcall_remove(request: Request) -> dict:
             raise HTTPException(status_code=404, detail="StarcallOS isn't set up")
         starcall.close(request.app.state)
         return _starcall_card(request, conn)
+
+
+def _tailor_card(request: Request, conn: psycopg.Connection) -> dict:
+    return tailor.public(conn, request.app.state.settings.sync_minutes)
+
+
+@router.put("/tailor")
+def tailor_save(body: TailorSetup, request: Request) -> dict:
+    """Set the Tailor folder. Only from a browser on this PC: pal runs Tailor's Python from that folder."""
+    if not is_local(request):
+        raise HTTPException(status_code=403, detail="Set up Tailor from a browser on the PC running pal.")
+    with request.app.state.pool.connection() as conn:
+        try:
+            tailor.save(conn, body.folder)
+        except tailor.SetupError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return _tailor_card(request, conn)
+
+
+@router.patch("/tailor")
+def tailor_pause(body: TailorPatch, request: Request) -> dict:
+    """Pause or resume the mail scan. Nothing in Tailor changes."""
+    with request.app.state.pool.connection() as conn:
+        if not tailor.set_enabled(conn, body.enabled):
+            raise HTTPException(status_code=404, detail="Tailor isn't set up")
+        return _tailor_card(request, conn)
+
+
+@router.post("/tailor/test")
+def tailor_test(request: Request) -> dict:
+    """Start tailor-mcp for the saved folder and read the application list once."""
+    with request.app.state.pool.connection() as conn:
+        try:
+            result = tailor.test(conn)
+        except tailor.SetupError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {**result, "card": _tailor_card(request, conn)}
+
+
+@router.post("/tailor/scan")
+def tailor_scan(request: Request) -> dict:
+    """Read new replies now instead of waiting for the next sync."""
+    state = request.app.state
+    with state.pool.connection() as conn:
+        if jobmail.ready(conn) is None:
+            raise HTTPException(status_code=409, detail="Set up Tailor and connect Gmail first, and make sure both are on.")
+        gmail = getattr(state, "gmail", None) or gmail_mod.make()
+        result = jobmail.scan(conn, state.llm, gmail, stop=state.jobs.stop)
+        return {**result, "card": _tailor_card(request, conn)}
+
+
+@router.delete("/tailor")
+def tailor_remove(request: Request) -> dict:
+    """Forget the folder and which emails were read. Suggestions already in Tailor stay there."""
+    with request.app.state.pool.connection() as conn:
+        if not tailor.remove(conn):
+            raise HTTPException(status_code=404, detail="Tailor isn't set up")
+        return _tailor_card(request, conn)
 
 
 def _sign_ins(request: Request) -> google_web.SignIns:

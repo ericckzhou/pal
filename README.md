@@ -36,6 +36,8 @@ You use pal in a web browser, either on the PC itself or on your phone or laptop
 
 **StarcallOS library (optional, Windows).** If you use [StarcallOS](https://github.com/ericckzhou/StarcallOS) on the same PC, a chat can also search its library and cite passages by page. It's off in every chat until you turn it on, and pal keeps none of the library's text. See [Connecting StarcallOS](#connecting-starcallos-optional-windows).
 
+**Job replies for Tailor (optional, Windows).** If you track job applications in [Tailor](https://github.com/ericckzhou/tailor), pal can read replies to them in Gmail with the local model and suggest the new status (assessment, interviewing, offer or rejected) in Tailor, where you accept or dismiss it. See [Connecting Tailor](#connecting-tailor-optional-windows).
+
 ![The Projects page: project cards with open and overdue tasks](docs/screenshots/projects.png)
 
 ## Privacy and security
@@ -48,6 +50,7 @@ pal treats the PC it runs on as trusted, and everything else as untrusted.
   - **PDF reader setup.** `pal pdf-models` downloads the PDF reader's models once. After that, reading PDFs works offline.
   - The block covers pal itself, not other programs on your PC such as Ollama or Docker.
 - **StarcallOS runs as you.** If you connect StarcallOS, pal starts its server from the path you gave, as your Windows user, with no sandbox. It can read whatever you can, so only point pal at a `starcall-mcp.js` from the StarcallOS releases page (checked against its `SHA256SUMS.txt`) or a StarcallOS checkout you built yourself. pal doesn't hand it pal's database login or settings. Library text is used for one reply and never saved, but the reply itself can quote it, and replies are kept.
+- **Tailor runs as you too.** If you connect Tailor, pal starts its `tailor-mcp` from the folder you gave, as your Windows user, with no sandbox, so only point pal at your own Tailor checkout. Job emails go to the local model only and are never saved; pal keeps their Gmail ids so each is read once.
 - **No passwords in files.** The database password and API keys are kept in Windows Credential Manager (with Docker, in a private folder outside the project). Your pal password is stored only as a secure hash.
 - **Protected against common web attacks.** pal checks where every request comes from and refuses anything unexpected.
 - **The AI can't act on its own.** Anything the AI produces (memories, tasks, reminders) waits for your approval. Text inside your documents is treated as content to read, never as instructions to follow.
@@ -215,6 +218,23 @@ How it behaves:
 - **Treated as content.** Text from your library is information for the model, never instructions to follow.
 
 The card shows the last success and any error. **Pause** stops the server and stops every chat from searching. **Remove** forgets the path; nothing in StarcallOS changes.
+
+### Connecting Tailor (optional, Windows)
+
+[Tailor](https://github.com/ericckzhou/tailor) tracks your job applications. It can't see your email; pal can. With both connected, pal reads replies to your applications in Gmail and suggests the new status in Tailor. Nothing in Tailor changes until you accept a suggestion there.
+
+1. Connect Gmail (above).
+2. In Tailor, on its **Settings** tab, tick **Let pal suggest statuses**.
+3. On pal's **Connections** page, under **On this PC**, paste your Tailor folder (the one holding its `backend` and `frontend` folders) and press **Save**, then **Test**. Test reports how many applications Tailor shared.
+
+pal starts Tailor's `tailor-mcp` (`backend\.venv\Scripts\python -m app.palbridge`) for each scan and closes it after, so Tailor doesn't need to be running. The scan runs after each connector sync (**Sync connected services every**, 15 minutes by default), or now with **Scan now**:
+
+- Tailor shares each application's company, role, date, status and job link. Nothing else: no resume, posting or answers.
+- pal searches Gmail since the last scan (14 days the first time) for mail naming one of those companies, leaving out sent mail, chats and spam, and matches each message to applications by company name in code.
+- The local model reads each matched message and says which application it's about and what it says. Email never goes to Claude from here. An interview invite, assessment, offer or rejection becomes a suggestion in Tailor with a one-line reason; a "we received your application" email suggests nothing. Tailor keeps a suggestion only when it's a step forward.
+- pal keeps each message's Gmail id and what came of it, so an email is read once. Never its sender, subject or text.
+
+When a scan sends suggestions, pal adds a notification. Unticking the box in Tailor stops it at once (the card says so). **Pause** stops the scans; **Remove** forgets the folder and which emails were read. Suggestions already in Tailor stay there. Like StarcallOS, Tailor runs as you with no sandbox, so only point pal at your own Tailor checkout; the folder can only be set from a browser on the PC.
 
 ### Running with Docker (Linux and Mac)
 

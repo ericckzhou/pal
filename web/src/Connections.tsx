@@ -10,6 +10,8 @@ import {
   StarcallCard,
   StarcallRuntime,
   StarcallScope,
+  TailorCard,
+  TailorScan,
 } from "./api";
 import ProjectSelect, { useProjects } from "./ProjectSelect";
 
@@ -160,6 +162,7 @@ export default function Connections({ onAuthError }: Props) {
       <h3 className="conn-group">On this PC</h3>
       <ul className="memory-list">
         <Starcall card={report.starcall} busy={busy} run={run} />
+        <Tailor card={report.tailor} busy={busy} run={run} />
       </ul>
     </section>
   );
@@ -507,6 +510,165 @@ function Starcall({ card, busy, run }: { card: StarcallCard; busy: boolean; run:
             StarcallOS runs as you, with no sandbox, so only point this at a server file you got from the StarcallOS
             releases page (check it against <code>SHA256SUMS.txt</code>) or built yourself. pal doesn't hand it pal's
             database login or settings.
+          </p>
+        </>
+      )}
+    </li>
+  );
+}
+
+const TAILOR_HINT = "C:\\…\\tailor";
+
+function scanMessage(r: TailorScan): string {
+  if (r.status === "busy") return "A scan is already running.";
+  if (r.status === "failed") throw new Error(r.error ?? "The scan failed. See the card for details.");
+  if (!r.read) return "No new replies.";
+  const sent = r.suggested
+    ? ` ${r.suggested} status change${r.suggested === 1 ? "" : "s"} sent to Tailor to accept or dismiss.`
+    : " Nothing to change in Tailor.";
+  return `Read ${r.read} new email${r.read === 1 ? "" : "s"}; ${r.matched ?? 0} named a company you applied to.${sent}`;
+}
+
+/** Tailor: a job-application tracker on this PC. pal reads replies in Gmail and suggests statuses there. */
+function Tailor({ card, busy, run }: { card: TailorCard; busy: boolean; run: Run }) {
+  const c = card.connection;
+  const saved = c?.folder ?? "";
+  const [folder, setFolder] = useState(saved);
+  const [working, setWorking] = useState<"" | "test" | "scan">("");
+  const [confirm, setConfirm] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const here: Here = { notice: setNotice, error: setError };
+  const act = (fn: () => Promise<string>) => run(fn, here);
+  useEffect(() => setFolder(saved), [saved]);
+
+  const dirty = folder.trim() !== saved;
+  const state = !c ? "none" : !c.enabled ? "paused" : c.last_error ? "error" : c.last_ok_at ? "on" : "waiting";
+  const label = { none: "not set up", paused: "paused", error: "not working", on: "connected", waiting: "not tested yet" }[state];
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    act(async () => {
+      const card = await api.saveTailor(folder);
+      const kept = card.connection?.folder ?? folder;
+      const filled = kept !== folder.trim().replace(/^"|"$/g, "") ? ` (as ${kept})` : "";
+      return `Saved${filled}. Press Test to check that pal can reach Tailor.`;
+    });
+  };
+  const busyWith = (what: "test" | "scan", fn: () => Promise<string>) => {
+    setWorking(what);
+    act(fn).finally(() => setWorking(""));
+  };
+  const test = () =>
+    busyWith("test", async () => {
+      const r = await api.testTailor();
+      if (!r.ok) throw new Error(r.error?.message ?? "Tailor didn't answer. See the card for details.");
+      return `Tailor answered with ${r.applications} application${r.applications === 1 ? "" : "s"}.`;
+    });
+  const scan = () => busyWith("scan", async () => scanMessage(await api.scanTailor()));
+
+  return (
+    <li className={`memory-item conn conn-${state === "none" ? "waiting" : state}`}>
+      <p className="memory-text">
+        <strong>Tailor</strong> <span className={`badge conn-state conn-${state}`}>{label}</span>
+      </p>
+      <p className="small muted">
+        Your job applications in Tailor. pal reads replies to them in Gmail (interview invites, assessments, offers,
+        rejections) with the local model, and suggests the new status in Tailor, where you accept or dismiss it. Tailor
+        only shows pal each application's company, role, date and status. pal keeps each email's id, never its text.
+      </p>
+      {!card.native ? (
+        <p className="small notice-inline">{card.reason}.</p>
+      ) : (
+        <>
+          <form className="conn-starcall" onSubmit={save}>
+            <label className="small conn-path">
+              Tailor folder
+              <input
+                value={folder}
+                onChange={(e) => setFolder(e.target.value)}
+                placeholder={TAILOR_HINT}
+                title="The folder holding Tailor's backend and frontend folders"
+                aria-label="Tailor folder"
+                spellCheck={false}
+                disabled={busy}
+              />
+            </label>
+            <div className="memory-meta small">
+              <button className={c ? "small" : "small primary"} disabled={busy || !folder.trim() || !dirty}>
+                {c ? "Save changes" : "Save"}
+              </button>
+              {!c && (
+                <span className="muted">
+                  Then, in Tailor, tick <em>Let pal suggest statuses</em> on its Settings tab.
+                </span>
+              )}
+            </div>
+          </form>
+          {notice && <p className="notice small" role="status">{notice}</p>}
+          {error && <p className="error small pre" role="alert">{error}</p>}
+          {c && (
+            <>
+              <div className="memory-meta small muted">
+                {c.last_scan_at && <span title={c.last_scan_at}>scanned {ago(c.last_scan_at)}</span>}
+                <span>
+                  {c.emails_read} email{c.emails_read === 1 ? "" : "s"} read · {c.suggested} suggestion
+                  {c.suggested === 1 ? "" : "s"}
+                </span>
+                {card.gmail ? (
+                  <span>{card.every_minutes ? `every ${card.every_minutes} min, after the sync` : "automatic scans off"}</span>
+                ) : (
+                  <span>connect Gmail above to scan</span>
+                )}
+              </div>
+              {c.last_error && <p className="error small conn-error-text">{c.last_error}</p>}
+              <div className="memory-meta small">
+                <button className="small primary" disabled={busy || dirty} onClick={test} title="Start Tailor's tailor-mcp and read the application list">
+                  {working === "test" ? "Testing…" : "Test"}
+                </button>
+                <button
+                  className="small"
+                  disabled={busy || dirty || !c.enabled || !card.gmail}
+                  onClick={scan}
+                  title="Read new replies in Gmail now instead of at the next sync"
+                >
+                  {working === "scan" ? "Scanning…" : "Scan now"}
+                </button>
+                {dirty && <span className="muted">Save first</span>}
+                <span className="spacer" />
+                <button
+                  className="small"
+                  disabled={busy}
+                  title={c.enabled ? "Stop reading replies; nothing in Tailor changes" : undefined}
+                  onClick={() => act(async () => (await api.pauseTailor(!c.enabled), c.enabled ? "Paused." : "Resumed."))}
+                >
+                  {c.enabled ? "Pause" : "Resume"}
+                </button>
+                {confirm ? (
+                  <>
+                    <button
+                      className="danger small"
+                      disabled={busy}
+                      onClick={() =>
+                        act(async () => (await api.removeTailor(), setConfirm(false), "Removed Tailor. Suggestions already in Tailor stay there."))
+                      }
+                    >
+                      Remove
+                    </button>
+                    <button className="small" onClick={() => setConfirm(false)}>
+                      Keep
+                    </button>
+                  </>
+                ) : (
+                  <button className="small" disabled={busy} onClick={() => setConfirm(true)} title="Forget the folder and which emails were read">
+                    Remove
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+          <p className="small muted">
+            Tailor runs as you, with no sandbox, so only point this at your own Tailor checkout. pal doesn't hand it
+            pal's database login or settings.
           </p>
         </>
       )}
