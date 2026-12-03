@@ -113,6 +113,8 @@ const demoConnections = {
       { name: "concepts", label: "Concepts", what: "Also match a concept by name when its whole name is in your question (its name and definition)." },
     ],
   },
+  // Tailor runs on the visitor's own PC too.
+  tailor: { native: true, reason: null, gmail: false, every_minutes: 15, connection: null },
 };
 
 const routes: [string, RegExp, Handler][] = [
@@ -301,6 +303,7 @@ const routes: [string, RegExp, Handler][] = [
   ["DELETE", /^connections\//, () => { throw new DemoError(403, "Google isn't connected in the demo."); }],
   ["GET", /^starcall\/available$/, () => ({ available: false })],
   ["PUT", /^connections\/starcall$/, () => { throw new DemoError(403, "StarcallOS can't be set up in the demo."); }],
+  ["PUT", /^connections\/tailor$/, () => { throw new DemoError(403, "Tailor can't be set up in the demo."); }],
   ["GET", /^devices$/, () => state.devices],
   ["POST", /^devices\/pairing$/, ({ body }) => ({
     code: "DEMO-7QX2", name: body.name, kind: body.kind, expires_at: new Date(Date.now() + 10 * MIN).toISOString(),

@@ -26,6 +26,7 @@ from . import (
     embed,
     encryption,
     ingest,
+    jobmail,
     logbuffer,
     memory,
     memory_api,
@@ -161,7 +162,8 @@ async def _rescan_loop(app: FastAPI) -> None:
 
 
 async def _sync_loop(app: FastAPI) -> None:
-    """Sync connected services (Google Calendar, Drive). The interval is read each time, like the rescan loop."""
+    """Sync connected services (Google Calendar, Drive), then read job-application replies for Tailor. The interval is
+    read each time, like the rescan loop."""
     last: float | None = None
     while True:
         await asyncio.sleep(SYNC_CHECK_S)
@@ -178,6 +180,14 @@ async def _sync_loop(app: FastAPI) -> None:
                     log.info("%s sync: %d added, %d updated, %d removed", name, r["added"], r["updated"], r["removed"])
         except Exception:
             log.exception("connector sync failed")
+        try:
+            found = await app.state.jobs.run(jobmail.tick, app.state.pool, app.state.llm, app.state.jobs.stop)
+            if found.get("suggested"):
+                log.info("job mail: %d status suggestion(s) sent to Tailor", found["suggested"])
+            elif found.get("status") == "failed":
+                log.warning("job mail scan failed; see the Tailor card on the Connections page")
+        except Exception:
+            log.exception("job mail scan failed")
 
 
 def _rescan(pool, stop: threading.Event) -> dict:

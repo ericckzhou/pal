@@ -149,6 +149,15 @@ pal can search the user's [StarcallOS](https://github.com/ericckzhou/StarcallOS)
 
 The egress guard covers pal's own process only, so it doesn't cover the child. The StarcallOS server opens no listener and only fetches the loopback embedding URL pal passes it (`--embed-url`, the Ollama URL, only when that's loopback; otherwise `--no-embeddings`).
 
+### Tailor (optional, Windows only)
+
+pal reads replies to the owner's job applications in Gmail and suggests statuses to [Tailor](https://github.com/ericckzhou/tailor) through Tailor's `tailor-mcp` server ([jobmail.py](src/pal/jobmail.py), [tailor.py](src/pal/tailor.py), [connectors/tailor.py](src/pal/connectors/tailor.py)).
+
+- **A short session per use**, not a long-lived one: the scan runs every sync interval in the background, so a cold start costs nothing a person waits for. pal starts `<tailor>/backend/.venv/Scripts/python -m app.palbridge` with the same environment allowlist as StarcallOS, checks the two tools it needs (`list_applications`, `suggest_status`), and closes the session. A scan opens one session to list applications and, only when there is something to suggest, a second one, so Gmail and model calls never hold the session open.
+- **Tailor decides what pal may do.** Both tools refuse while Tailor's own switch is off (`TailorError("off")`); Tailor keeps a suggestion only when it moves the application forward, and the owner accepts or dismisses it there.
+- **Code matches, the model labels.** Gmail is searched for the open applications' company names since the last full scan; a message is matched to applications by company name (sender domain, sender name, subject, text). The local model gets the message as outside content and a numbered list of the matched applications, and returns `{application, status, reason}` constrained to that list and six labels. Out-of-range answers count as none; the reason loses links, addresses and phone numbers. Claude is never used here.
+- **Stored:** `jobmail_seen` (Gmail id and outcome) so each email is read once, and the scan date in the connection's `cursor`. A model outage keeps what was already labelled and leaves the rest for the next scan; a failed suggestion round marks nothing.
+
 ### Data model
 
 The schema lives in numbered SQL files in [migrations/](migrations/). `pal serve` applies any new ones at startup. The main groups of tables are:
@@ -158,7 +167,7 @@ The schema lives in numbered SQL files in [migrations/](migrations/). `pal serve
 - **Documents:** documents (with the folder they came from and the parser that read them) and their chunks (heading, page, text, embedding). Uploaded PDFs are also kept as encrypted files outside the database ([kept_uploads.py](src/pal/kept_uploads.py)), so they can be re-read.
 - **Work:** projects, tasks, notes (a decision is a note with `kind='decision'`), reminders, notifications and action proposals.
 - **Access:** the owner, sessions, paired devices and their passkeys.
-- **Connections:** connected Google services, what each one synced, and the optional StarcallOS connection (a server path and scopes; nothing synced). Each conversation has its own `gmail` and `starcall` switches.
+- **Connections:** connected Google services, what each one synced, the optional StarcallOS connection (a server path and scopes; nothing synced), and the optional Tailor connection (a folder; `jobmail_seen` keeps the Gmail ids already read). Each conversation has its own `gmail` and `starcall` switches.
 - **Other:** app settings (the values you can change in the UI) and weekly digest snapshots.
 
 ### Secrets

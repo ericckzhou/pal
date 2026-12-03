@@ -182,7 +182,25 @@ export type ConnectionsReport = {
   services: ConnectableService[];
   signin: { ok: boolean; message: string } | null; // the last page sign-in's result, shown once
   starcall: StarcallCard;
+  tailor: TailorCard;
 };
+export type TailorCard = {
+  native: boolean; // false in the Docker build, where Tailor can't run
+  reason: string | null;
+  gmail: boolean; // Gmail is connected and on: the scan reads replies there
+  every_minutes: number; // the scan runs after each connector sync; 0 = only Scan now
+  connection: {
+    id: string;
+    enabled: boolean;
+    folder: string;
+    last_ok_at: string | null;
+    last_scan_at: string | null;
+    last_error: string | null;
+    emails_read: number;
+    suggested: number;
+  } | null;
+};
+export type TailorScan = { status: "ok" | "failed" | "busy" | "skipped"; read?: number; matched?: number; suggested?: number; error?: string };
 export type StarcallScope = "passages" | "concepts";
 export type StarcallError = { kind: string; message: string };
 export type StarcallRuntime = {
@@ -564,6 +582,14 @@ export const api = {
   testStarcall: () =>
     call<{ ok: boolean; status: StarcallRuntime; card: StarcallCard }>("/api/connections/starcall/test", { method: "POST" }),
   removeStarcall: () => call<StarcallCard>("/api/connections/starcall", { method: "DELETE" }),
+  saveTailor: (folder: string) =>
+    call<TailorCard>("/api/connections/tailor", { method: "PUT", body: JSON.stringify({ folder }) }),
+  pauseTailor: (enabled: boolean) =>
+    call<TailorCard>("/api/connections/tailor", { method: "PATCH", body: JSON.stringify({ enabled }) }),
+  testTailor: () =>
+    call<{ ok: boolean; applications?: number; error?: StarcallError; card: TailorCard }>("/api/connections/tailor/test", { method: "POST" }),
+  scanTailor: () => call<TailorScan & { card: TailorCard }>("/api/connections/tailor/scan", { method: "POST" }),
+  removeTailor: () => call<TailorCard>("/api/connections/tailor", { method: "DELETE" }),
   starcallAvailable: () => call<{ available: boolean }>("/api/starcall/available"),
   calendarFree: (day: string, start: string, end: string) =>
     call<FreeBusy>(`/api/calendar/free?${new URLSearchParams({ day, start, end })}`),
