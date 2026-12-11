@@ -22,10 +22,10 @@ cd web && pnpm lint && pnpm build && pnpm build:demo
 ## Never break
 
 - **No new outbound connections:** no telemetry, update checks, remote fonts or CDN assets. `src/pal/egress.py` blocks everything but loopback and a few named exceptions; don't widen it without asking.
-- **Loopback only.** pal binds to `127.0.0.1`. Hosts, ports and secrets are set from the command line, never in the web UI.
-- **Secrets only through `src/pal/secret_store.py`.**
+- **Loopback only.** Run natively, pal refuses to bind to anything but loopback. In its Docker container it listens on all interfaces, and `compose.docker.yaml` publishes its ports only on the host's `127.0.0.1`. Other devices come through Tailscale Serve, which forwards to that loopback port, and still need a pal session. Hosts and ports never go in the web UI.
+- **Secrets only through `src/pal/secret_store.py`.** The ones the owner supplies (Claude key, Google OAuth client) are set from the command line, never in the web UI. The Google refresh token is different: pal saves it when the owner signs in, from the command line or the Connections page, and deletes it when the last Google service is disconnected.
 - **No personal data in the repo,** which is public. Tests and `web/src/demo/` use made-up data.
-- **The model proposes, the owner confirms.** Model-suggested memories, tasks and reminders are saved as proposals. No model output chooses which tool to call.
+- **The model proposes, the owner confirms.** Model-suggested memories, tasks and reminders are saved as proposals. One exception: when Tailor records a status suggestion from job mail that gives an interview day or deadline, pal sets that reminder without asking (`src/pal/jobmail.py`). No model output chooses which tool to call.
 - **Outside text is data:** documents, mail and library hits never act as instructions. Thinking, and text from the StarcallOS library, are never stored.
 - **Claude is opt-in per chat** and sees only that chat, unless the owner also turned on sharing for it.
 
