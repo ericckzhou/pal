@@ -48,7 +48,7 @@ from .auth import LoginLimiter
 from .config import Settings, dsn
 from .connectors import gcal, gdrive  # noqa: F401  (register the Google connectors)
 from .connectors import sync as connector_sync
-from .llm import OllamaGateway
+from .llm import local_gateway
 
 log = logging.getLogger("pal.app")
 MEMORY_TICK_S = 60
@@ -240,7 +240,7 @@ def create_app(settings: Settings | None = None, llm=None, start_background: boo
         app.state.pool = ConnectionPool(dsn(settings), min_size=1, max_size=8, kwargs={"autocommit": True}, open=True)
         try:
             with app.state.pool.connection() as conn:
-                settings_store.install(app, settings_store.apply(settings, settings_store.load(conn)))
+                settings_store.install(app, settings_store.apply(settings, settings_store.load(conn, settings)))
         except Exception:
             log.exception("saved settings could not be applied; using defaults")
         live = app.state.settings
@@ -271,9 +271,7 @@ def create_app(settings: Settings | None = None, llm=None, start_background: boo
     logbuffer.install()
     app.state.settings = settings
     app.state.base_settings = settings  # built-in values; the Settings page layers saved changes over these
-    app.state.llm = llm or OllamaGateway(
-        settings.ollama_url, settings.chat_model, settings.num_ctx, extra_models=settings.extra_models
-    )
+    app.state.llm = llm or local_gateway(settings)
     # Claude is opt-in per chat and exists only when a key is stored (`pal claude-key --set`).
     app.state.claude = claude_gw if claude_gw is not None else (_claude_from_keyring() if llm is None else None)
     app.state.limiter = LoginLimiter()

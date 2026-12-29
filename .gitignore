@@ -1,6 +1,7 @@
 # Personal data, backups and secrets must never be committed.
 .env
 .env.*
+!/.env.example
 *.dump
 *.sql.gz
 backups/

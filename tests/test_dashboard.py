@@ -169,10 +169,10 @@ def test_settings_validate_save_apply_and_reset(authed, client):
     assert reset["num_ctx"]["value"] == 8192 and not reset["num_ctx"]["changed"]
 
 
-def test_extra_models_need_ollama(authed, llm):
+def test_extra_models_need_local_server(authed, llm):
     llm.ollama_down = True
     resp = authed.put("/api/settings", json={"extra_models": ["other:7b"]})
-    assert resp.status_code == 422 and "Ollama" in resp.json()["detail"]
+    assert resp.status_code == 422 and "local chat server" in resp.json()["detail"]
 
 
 # ---------- schedule ----------

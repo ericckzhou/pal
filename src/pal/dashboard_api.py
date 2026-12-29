@@ -87,11 +87,11 @@ def pressure(disk_free: int | None, memory: tuple[float, int] | None, ollama_up:
         out.append({"level": "critical", "kind": "disk", "message": "The disk holding pal's backups is almost full. "
                     "Backups will start failing."})
     if not ollama_up:
-        out.append({"level": "critical", "kind": "model", "message": "Ollama isn't responding, so pal can't reply. "
-                    "Start Ollama, or run start-pal.ps1 again."})
+        out.append({"level": "critical", "kind": "model", "message": "The local chat server isn't responding, so pal can't reply. "
+                    "Start the configured local chat server and retry."})
     if memory is not None and _memory_critical(memory):
         out.append({"level": "critical", "kind": "memory", "message": "This PC is almost out of memory. "
-                    "Replies may stall or Ollama may restart."})
+                    "Replies may stall or the local chat server may restart."})
     if disk_free is not None and 1 * GB <= disk_free < 5 * GB:
         out.append({"level": "elevated", "kind": "disk", "message": "The disk holding pal's backups has under 5 GB free."})
     if memory is not None and not _memory_critical(memory) and (memory[0] < 0.05 or memory[1] < 1536 * 1024**2):
@@ -396,7 +396,7 @@ def logs(level: Literal["debug", "info", "warning", "error"] = "info", q: str = 
 def get_settings(request: Request) -> dict:
     state = request.app.state
     with state.pool.connection() as conn:
-        overrides = settings_store.load(conn)
+        overrides = settings_store.load(conn, state.base_settings)
     try:
         installed = state.llm.installed_models()
     except (LLMError, AttributeError):
@@ -416,17 +416,20 @@ def put_settings(body: dict, request: Request) -> dict:
         installed = state.llm.installed_models()
     except (LLMError, AttributeError):
         installed = None
-    base_allowed = frozenset(getattr(state.llm, "allowed", {state.llm.model})) - frozenset(state.settings.extra_models)
+    base_allowed = getattr(state.llm, "base_allowed", None)
+    if base_allowed is None:
+        base_allowed = frozenset(getattr(state.llm, "allowed", {state.llm.model})) - frozenset(state.settings.extra_models)
     try:
-        clean = settings_store.validate(body, base_allowed, installed)
+        clean = settings_store.validate(body, base_allowed, installed, state.settings.extra_models)
         with state.pool.connection() as conn:
-            merged = {**settings_store.load(conn), **clean}
+            merged = {**settings_store.load(conn, state.base_settings), **clean}
             candidate = settings_store.apply(state.base_settings, merged)
             if candidate.answer_reserve * 2 > candidate.num_ctx:
                 raise settings_store.SettingsError("The reply budget must be at most half the context size.")
-            if candidate.chat_model not in base_allowed | frozenset(candidate.extra_models):
-                raise settings_store.SettingsError(f"{candidate.chat_model} is no longer allowed; pick another default.")
-            settings_store.save(conn, clean)
+            selected = clean.get("chat_model", state.settings.chat_model)
+            if selected not in base_allowed | frozenset(candidate.extra_models):
+                raise settings_store.SettingsError(f"{selected} is no longer allowed; pick another default.")
+            settings_store.save(conn, clean, state.base_settings)
     except settings_store.SettingsError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     settings_store.install(request.app, candidate)
@@ -440,8 +443,8 @@ def reset_setting(key: str, request: Request) -> dict:
     if key not in settings_store.BY_KEY:
         raise HTTPException(status_code=404, detail="Unknown setting")
     with state.pool.connection() as conn:
-        conn.execute("DELETE FROM app_settings WHERE key = %s", (key,))
-        candidate = settings_store.apply(state.base_settings, settings_store.load(conn))
+        conn.execute("DELETE FROM app_settings WHERE key = %s", (settings_store.storage_key(state.base_settings, key),))
+        candidate = settings_store.apply(state.base_settings, settings_store.load(conn, state.base_settings))
     settings_store.install(request.app, candidate)
     return get_settings(request)
 

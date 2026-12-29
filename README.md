@@ -62,6 +62,32 @@ uv run pal serve
 
 Then open **http://127.0.0.1:8765**.
 
+#### Use Strata for local chat (optional)
+
+Start the Strata model server. On the same PC, copy [`.env.example`](.env.example)
+to `.env`, uncomment `PAL_OPENAI_BASE_URL` and `PAL_OPENAI_MODEL`, and set the
+model to the exact ID advertised by `/v1/models`. From the project folder:
+
+```powershell
+Copy-Item .env.example .env  # only if you don't already have a .env
+# Edit .env before starting pal
+uv run --env-file .env pal serve
+```
+
+An existing `.env` can be edited in place. `pal serve` does not read it on its
+own; use `--env-file` as shown, or set the environment variables in the shell.
+Keep credentials out of `.env`; pal uses the OS credential store.
+
+No cloud key is used. The server needs `/models` and `/chat/completions` under
+that base URL, including SSE for chat and JSON Schema output for structured
+features. Ollama still serves `nomic-embed-text` for search; you can skip pulling
+`qwen3.5:4b` if you only use Strata for chat. The context limit itself is set in
+Strata; pal's Settings → Context size controls how much text pal sends.
+Comment out both `PAL_OPENAI_*` lines in `.env` (or unset both variables if you
+set them in the shell) to use native Ollama chat again. A host's loopback is not
+reachable from inside pal's default Docker container; these instructions are
+for pal running natively.
+
 **Extras:**
 
 - **Use pal from other devices:** run `tailscale serve --bg http://127.0.0.1:8765`, then pair a device from the **Devices** page (or with `uv run pal pair --name Phone`).

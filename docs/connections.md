@@ -53,7 +53,7 @@ What pal may search:
 - **Passages** (always on): the indexed text of your StarcallOS sources. pal asks for 6 on each message in a chat that allows it, keeps the ones its double-check accepts, and uses at most 2 in the reply.
 - **Concepts** (optional): a concept's name and definition, used only when the concept's whole name is in your question.
 
-pal never asks for your StarcallOS highlights, notes or study progress. If pal's Ollama is on `127.0.0.1`, StarcallOS can search by meaning as well as by keyword; otherwise it searches by keyword only.
+pal never asks for your StarcallOS highlights, notes or study progress. If pal's Ollama is on `127.0.0.1` and serves the embedding model, StarcallOS can search by meaning as well as by keyword; otherwise it searches by keyword only. Choosing Strata for pal's chat does not change the StarcallOS embedding endpoint.
 
 How it behaves:
 

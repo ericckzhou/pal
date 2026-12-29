@@ -5,6 +5,7 @@ here: they decide who can reach pal, so they stay in code and on the command lin
 """
 
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from typing import Any
 
 import psycopg
@@ -12,7 +13,7 @@ from fastapi import FastAPI
 from psycopg.types.json import Jsonb
 
 from .config import Settings
-from .llm import OllamaGateway
+from .llm import ALLOWED_MODELS, OllamaGateway, OpenAICompatibleGateway, local_gateway, local_model_ids
 from .thinking import LEVELS
 
 
@@ -32,7 +33,7 @@ class Field:
 FIELDS: tuple[Field, ...] = (
     Field("chat_model", "Default model", "model", "model", "Used by new chats unless a chat picks its own."),
     Field("extra_models", "Extra allowed models", "model", "models",
-          "Models installed in Ollama on this PC that chats may use, besides the built-in allowlist."),
+          "Models on the configured local chat server that chats may use in addition to the default."),
     Field("num_ctx", "Context size (tokens)", "model", "int", "How much text the model reads per reply.", 2048, 131072),
     Field("answer_reserve", "Reply budget (tokens)", "model", "int",
           "Room kept free in the context for the reply itself.", 256, 8192),
@@ -79,19 +80,39 @@ class SettingsError(ValueError):
     pass
 
 
-def load(conn: psycopg.Connection) -> dict:
-    return {k: v for k, v in conn.execute("SELECT key, value FROM app_settings").fetchall() if k in BY_KEY}
+def storage_key(base: Settings, key: str) -> str:
+    if base.openai_base_url and key in {"chat_model", "extra_models"}:
+        # Keep the original Ollama keys, and scope each OpenAI-compatible server's model choices.
+        scope = sha256(base.openai_base_url.rstrip("/").encode()).hexdigest()
+        return f"local_openai.{scope}.{key}"
+    return key
+
+
+def overrides_from_rows(base: Settings, rows: dict) -> dict:
+    return {key: rows[stored] for key in BY_KEY if (stored := storage_key(base, key)) in rows}
+
+
+def load(conn: psycopg.Connection, base: Settings) -> dict:
+    return overrides_from_rows(base, dict(conn.execute("SELECT key, value FROM app_settings").fetchall()))
 
 
 def apply(base: Settings, overrides: dict) -> Settings:
     values: dict[str, Any] = {k: tuple(v) if BY_KEY[k].kind == "models" else v for k, v in overrides.items() if k in BY_KEY}
-    return replace(base, **values)
+    settings = replace(base, **values)
+    allowed_extras = local_model_ids(settings.extra_models)
+    settings = replace(settings, extra_models=tuple(m for m in settings.extra_models if m in allowed_extras))
+    defaults = {base.openai_model} if base.openai_model else ALLOWED_MODELS
+    if settings.chat_model not in defaults | set(settings.extra_models):
+        return replace(settings, chat_model=base.chat_model)
+    return settings
 
 
-def validate(changes: dict, allowed: frozenset[str], installed: list[str] | None) -> dict:
-    """Check types and ranges. `installed` is None when Ollama can't be reached."""
+def validate(
+    changes: dict, allowed: frozenset[str], installed: list[str] | None, current_extras: tuple[str, ...] = (),
+) -> dict:
+    """Check types and ranges. `installed` is None when the local chat server can't be reached."""
     clean: dict = {}
-    extra = changes.get("extra_models")
+    extra = changes.get("extra_models", current_extras)
     for key, value in changes.items():
         field = BY_KEY.get(key)
         if field is None:
@@ -104,31 +125,34 @@ def validate(changes: dict, allowed: frozenset[str], installed: list[str] | None
             if not isinstance(value, list) or not all(isinstance(m, str) and 0 < len(m) <= 100 for m in value):
                 raise SettingsError(f"{field.label} must be a list of model names")
             value = sorted({m.strip() for m in value if m.strip()})
+            if local_model_ids(tuple(value)) != set(value):
+                raise SettingsError("Claude model IDs are reserved and cannot be added as local models.")
             if value and installed is None:
-                raise SettingsError("Ollama isn't reachable, so new models can't be checked. Start Ollama and retry.")
+                raise SettingsError("The local chat server isn't reachable, so new models can't be checked.")
             missing = [m for m in value if installed is not None and m not in installed]
             if missing:
-                raise SettingsError(f"Not installed in Ollama: {', '.join(missing)}")
+                raise SettingsError(f"Not listed by the local chat server: {', '.join(missing)}")
         elif field.kind == "choice":
             if value not in field.choices:
                 raise SettingsError(f"{field.label} must be one of: {', '.join(field.choices)}")
         elif field.kind == "model":
             if not isinstance(value, str):
                 raise SettingsError("Pick a model")
-            usable = allowed | frozenset(extra if isinstance(extra, list) else [])
+            additional = tuple(m.strip() for m in extra if isinstance(m, str)) if isinstance(extra, (list, tuple)) else ()
+            usable = allowed | local_model_ids(additional)
             if value not in usable:
                 raise SettingsError(f"{value} is not an allowed model")
         clean[key] = value
     return clean
 
 
-def save(conn: psycopg.Connection, changes: dict) -> None:
+def save(conn: psycopg.Connection, changes: dict, base: Settings) -> None:
     with conn.transaction():
         for key, value in changes.items():
             conn.execute(
                 "INSERT INTO app_settings (key, value) VALUES (%s, %s) "
                 "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
-                (key, Jsonb(value)),
+                (storage_key(base, key), Jsonb(value)),
             )
 
 
@@ -136,10 +160,8 @@ def install(app: FastAPI, settings: Settings) -> None:
     """Make `settings` live: request handlers read app.state.settings; the model gateway is rebuilt to match."""
     app.state.settings = settings
     llm = app.state.llm
-    if isinstance(llm, OllamaGateway):  # tests inject a fake model and keep it
-        app.state.llm = OllamaGateway(
-            settings.ollama_url, settings.chat_model, settings.num_ctx, extra_models=settings.extra_models
-        )
+    if isinstance(llm, (OllamaGateway, OpenAICompatibleGateway)):  # tests inject a fake model and keep it
+        app.state.llm = local_gateway(settings)
 
 
 def describe(settings: Settings, defaults: Settings, overrides: dict) -> list[dict]:

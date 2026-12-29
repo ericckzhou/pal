@@ -32,6 +32,8 @@ class Settings:
     db_user: str = "pal"
     db_container: str = "pal-db-1"
     ollama_url: str = "http://127.0.0.1:11434"
+    openai_base_url: str | None = None
+    openai_model: str | None = None
     chat_model: str = "qwen3.5:4b"
     extra_models: tuple[str, ...] = ()  # owner-added local models (Settings page), on top of llm.ALLOWED_MODELS
     num_ctx: int = 8192
@@ -57,7 +59,8 @@ class Settings:
     def from_env(cls) -> "Settings":
         """Built-in defaults, with the few values a container needs taken from PAL_* environment variables.
 
-        Only addresses and paths can come from the environment; secrets never do (see secret_store).
+        Local service addresses, paths and the OpenAI-compatible chat model can come from the environment;
+        secrets never do (see secret_store).
         """
         env = os.environ
         values: dict = {}
@@ -69,6 +72,12 @@ class Settings:
             values["db_port"] = int(env["PAL_DB_PORT"])
         if env.get("PAL_OLLAMA_URL"):
             values["ollama_url"] = env["PAL_OLLAMA_URL"].rstrip("/")
+        url = env.get("PAL_OPENAI_BASE_URL", "").strip()
+        model = env.get("PAL_OPENAI_MODEL", "").strip()
+        if bool(url) != bool(model):
+            raise SystemExit("Set PAL_OPENAI_BASE_URL and PAL_OPENAI_MODEL together to use OpenAI-compatible chat.")
+        if url and model:
+            values.update(openai_base_url=url.rstrip("/"), openai_model=model, chat_model=model)
         if env.get("PAL_BACKUP_DIR"):
             values["backup_dir"] = Path(env["PAL_BACKUP_DIR"])
         if env.get("PAL_PUBLIC_PORT"):
