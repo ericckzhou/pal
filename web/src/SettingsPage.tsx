@@ -105,11 +105,11 @@ export default function SettingsPage({ onAuthError, onSaved }: Props) {
     } else {
       const installed = report.installed_models;
       input = installed === null ? (
-        <p className="error small">Ollama isn't responding, so installed models can't be listed.</p>
+        <p className="error small">Local chat server isn't responding, so available models can't be listed.</p>
       ) : (
         <div className="checks" id={id}>
           {installed.filter((m) => !builtIn.includes(m)).length === 0 && (
-            <p className="muted small">Every installed model is already allowed. Install another with “ollama pull”.</p>
+            <p className="muted small">Every model on the local chat server is already allowed.</p>
           )}
           {installed
             .filter((m) => !builtIn.includes(m))

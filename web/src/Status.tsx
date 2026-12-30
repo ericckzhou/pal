@@ -115,7 +115,7 @@ export default function Status({ onOpenConversation, onView, onStatus, onAuthErr
         <Tile
           label="Model"
           value={data.model}
-          sub={data.ollama.up ? `Ollama ready · ${num(data.num_ctx)} context` : "Ollama not responding"}
+          sub={data.ollama.up ? `Local chat ready · ${num(data.num_ctx)} context` : "Local chat server not responding"}
           state={data.ollama.up ? "ok" : "bad"}
           onClick={() => onView("settings")}
         />

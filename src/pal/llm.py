@@ -1,4 +1,4 @@
-"""Model gateway: Ollama on loopback, allowlisted models, explicit context size."""
+"""Local model gateways: Ollama embeddings and Ollama or OpenAI-compatible chat."""
 
 import json
 from collections.abc import Iterator
@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .config import in_container
+from .config import Settings, in_container
 from .thinking import Thought, ollama_think
 
 ALLOWED_MODELS = frozenset({"qwen3.5:4b"})
@@ -16,6 +16,13 @@ _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 class LLMError(RuntimeError):
     pass
+
+
+def local_model_ids(models: frozenset[str] | tuple[str, ...]) -> frozenset[str]:
+    # Cloud history identifies replies by these reserved IDs, not by a separate provider column.
+    from .claude import MODELS
+
+    return frozenset(models).difference(MODELS)
 
 
 class OllamaGateway:
@@ -29,7 +36,7 @@ class OllamaGateway:
         extra_models: frozenset[str] | tuple[str, ...] = (),
     ) -> None:
         # The owner can add locally installed models in Settings; the gateway still only talks to loopback.
-        self.allowed = ALLOWED_MODELS | frozenset(extra_models)
+        self.allowed = local_model_ids(ALLOWED_MODELS | frozenset(extra_models))
         if model not in self.allowed or embed_model not in EMBED_MODELS:
             raise ValueError(f"model {model!r} / {embed_model!r} is not on the allowlist")
         self.embed_model = embed_model
@@ -130,3 +137,124 @@ class OllamaGateway:
         if len(vectors) != len(texts):
             raise LLMError("Ollama returned the wrong number of embeddings")
         return vectors
+
+
+class OpenAICompatibleGateway:
+    """Loopback chat and model discovery; retrieval keeps pal's existing Ollama embeddings."""
+
+    def __init__(
+        self, base_url: str, model: str, max_tokens: int, embeddings: OllamaGateway,
+        client: httpx.Client | None = None, extra_models: tuple[str, ...] = (),
+        default_model: str | None = None,
+    ) -> None:
+        parsed = urlparse(base_url)
+        if (parsed.scheme not in {"http", "https"} or parsed.hostname not in _LOOPBACK
+                or "@" in parsed.netloc or parsed.params or "?" in base_url or "#" in base_url):
+            raise ValueError("OpenAI-compatible chat requires a loopback HTTP(S) URL without credentials or query")
+        self.base_url = base_url.rstrip("/")
+        self.base_allowed = frozenset({default_model or model})
+        if local_model_ids(self.base_allowed | {model}) != self.base_allowed | {model}:
+            raise ValueError("That local model ID is reserved for Claude")
+        self.allowed = local_model_ids(self.base_allowed | frozenset(extra_models))
+        self.model = model
+        self.check_model(model)
+        self.max_tokens = max_tokens
+        self._embeddings = embeddings
+        self._client = client or httpx.Client(timeout=httpx.Timeout(10.0, read=300.0), trust_env=False)
+
+    def check_model(self, model: str | None) -> str:
+        chosen = model or self.model
+        if chosen not in self.allowed:
+            raise LLMError(f"model {chosen!r} is not on the allowlist")
+        return chosen
+
+    def stream_chat(
+        self, messages: list[dict], model: str | None = None, usage: dict | None = None, thinking: str = "off"
+    ) -> Iterator[str]:
+        body = {
+            "model": self.check_model(model), "messages": messages, "max_tokens": self.max_tokens,
+            "reasoning_effort": "none" if thinking == "off" else thinking,
+            "stream": True, "stream_options": {"include_usage": True},
+        }
+        try:
+            with self._client.stream("POST", f"{self.base_url}/chat/completions", json=body,
+                                     follow_redirects=False) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        return
+                    data = json.loads(payload)
+                    if data.get("error"):
+                        raise LLMError("OpenAI-compatible chat returned a stream error")
+                    counts = data.get("usage")
+                    if usage is not None and counts:
+                        usage.update(prompt_tokens=counts.get("prompt_tokens"),
+                                     completion_tokens=counts.get("completion_tokens"))
+                    if choices := data.get("choices"):
+                        delta = choices[0].get("delta") or {}
+                        if thought := delta.get("reasoning_content"):
+                            yield Thought(thought)
+                        if text := delta.get("content"):
+                            yield text
+        except httpx.HTTPError as exc:
+            raise LLMError(f"OpenAI-compatible chat request failed: {exc}") from exc
+        except (ValueError, AttributeError, TypeError, KeyError, IndexError) as exc:
+            raise LLMError("Invalid OpenAI-compatible chat response") from exc
+        raise LLMError("Incomplete OpenAI-compatible chat response (missing [DONE])")
+
+    def complete_json(self, messages: list[dict], schema: dict) -> str:
+        # Strata's JSON schema dialect requires an object root; pal's callers also use arrays.
+        wrap = schema.get("type") == "array"
+        if wrap:
+            schema = {"type": "object", "properties": {"result": schema},
+                      "required": ["result"], "additionalProperties": False}
+            note = "\n\nFor the response format, place the requested array inside the JSON object's result field."
+            messages = [{**m, "content": m["content"] + note} if i == len(messages) - 1 else m
+                        for i, m in enumerate(messages)]
+        body = {
+            "model": self.model, "messages": messages, "max_tokens": self.max_tokens,
+            "stream": False, "reasoning_effort": "none", "temperature": 0,
+            "response_format": {"type": "json_schema", "json_schema": {"name": "pal_output", "schema": schema}},
+        }
+        try:
+            resp = self._client.post(f"{self.base_url}/chat/completions", json=body, follow_redirects=False)
+            resp.raise_for_status()
+            text = resp.json()["choices"][0]["message"]["content"]
+            if not isinstance(text, str) or not text.strip():
+                raise LLMError("OpenAI-compatible backend returned no structured output")
+            if wrap:
+                result = json.loads(text)["result"]
+                if not isinstance(result, list):
+                    raise LLMError("OpenAI-compatible structured response is missing its result array")
+                return json.dumps(result, ensure_ascii=False)
+            return text
+        except httpx.HTTPError as exc:
+            raise LLMError(f"OpenAI-compatible structured request failed: {exc}") from exc
+        except (ValueError, TypeError, KeyError, IndexError) as exc:
+            raise LLMError("Invalid OpenAI-compatible structured response") from exc
+
+    def installed_models(self) -> list[str]:
+        try:
+            resp = self._client.get(f"{self.base_url}/models", timeout=3.0, follow_redirects=False)
+            resp.raise_for_status()
+            return sorted({m["id"] for m in resp.json()["data"] if isinstance(m.get("id"), str) and m["id"]})
+        except httpx.HTTPError as exc:
+            raise LLMError(f"OpenAI-compatible model discovery failed: {exc}") from exc
+        except (ValueError, AttributeError, TypeError, KeyError) as exc:
+            raise LLMError("Invalid OpenAI-compatible model list") from exc
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        return self._embeddings.embed(texts)
+
+
+def local_gateway(settings: Settings) -> OllamaGateway | OpenAICompatibleGateway:
+    if settings.openai_base_url:
+        embeddings = OllamaGateway(settings.ollama_url, Settings.chat_model, settings.num_ctx)
+        return OpenAICompatibleGateway(
+            settings.openai_base_url, settings.chat_model, settings.answer_reserve, embeddings,
+            extra_models=settings.extra_models, default_model=settings.openai_model,
+        )
+    return OllamaGateway(settings.ollama_url, settings.chat_model, settings.num_ctx, extra_models=settings.extra_models)

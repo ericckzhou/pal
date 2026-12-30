@@ -4,7 +4,7 @@ This document explains how pal is built, how its parts talk to each other, and w
 
 ## The short version
 
-pal is one Python process on one Windows PC. That process serves both the API and the web app, and it talks to two other local programs: PostgreSQL (in Docker) for storage and search, and Ollama for the AI models. Other devices reach it through Tailscale. Everything listens on `127.0.0.1` only, and pal blocks its own outbound network access at startup.
+pal is one Python process on one Windows PC. It serves the API and web app, uses PostgreSQL (in Docker) for storage and search, and uses Ollama for embeddings. Chat defaults to Ollama but can use a loopback OpenAI-compatible server such as Strata. Saved default and extra chat models are scoped to the selected server so switching backends does not inherit another server's model choices. Other devices reach pal through Tailscale. The native setup listens on loopback, and pal restricts its own outbound network access at startup.
 
 On Linux and Mac the same three parts run as Docker containers instead (see [Running in Docker](#running-in-docker)).
 
@@ -52,7 +52,7 @@ flowchart LR
 | Database access | psycopg 3 (sync) with `psycopg-pool` | Plain SQL, no ORM |
 | Database | PostgreSQL 18 + pgvector, in Docker | Bound to `127.0.0.1` only (`compose.yaml`) |
 | Search | Postgres full-text search (`tsvector` + GIN) and pgvector cosine similarity, fused with reciprocal-rank fusion | HNSW indexes; measured in [eval/RETRIEVAL.md](eval/RETRIEVAL.md) |
-| Local models | Ollama: `qwen3.5:4b` for chat, `nomic-embed-text` (768-dim) for embeddings | Called with `httpx` on loopback |
+| Local models | Ollama by default, or a loopback OpenAI-compatible chat server (for example Strata); Ollama always serves `nomic-embed-text` (768-dim) for embeddings | `httpx`; OpenAI-compatible chat uses model discovery, SSE and JSON Schema under the configured base URL |
 | Cloud model (optional) | Anthropic Messages API over `httpx` server-sent events | No SDK; off unless a key is stored |
 | PDF reading | Docling (layout, tables, OCR via RapidOCR), with pypdf as the fallback | Runs fully offline |
 | Auth | Argon2 password hash (this PC), WebAuthn passkeys via `py_webauthn` (other devices) | Server-side sessions in Postgres |

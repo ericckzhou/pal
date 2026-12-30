@@ -49,7 +49,7 @@ export default function ModelPicker({ value, onPick, onAuthError }: Props) {
           </optgroup>
         </select>
       </label>
-      {models && !models.ollama_up && <span className="error small">Ollama isn't responding.</span>}
+      {models && !models.ollama_up && <span className="error small">Local chat server isn't responding.</span>}
       {pendingClaude && (
         <div className="cloud-confirm small" role="alert">
           <p>
