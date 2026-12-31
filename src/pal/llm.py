@@ -18,6 +18,40 @@ class LLMError(RuntimeError):
     pass
 
 
+def stream_lines(resp: httpx.Response) -> Iterator[str]:
+    # httpx decodes incrementally, but iter_lines also splits on Unicode inside JSON strings.
+    resp.encoding = "utf-8"
+    pending: list[str] = []
+    for chunk in resp.iter_text():
+        for i, part in enumerate(chunk.split("\n")):
+            if i:
+                yield "".join(pending).removesuffix("\r")
+                pending.clear()
+            if part:
+                pending.append(part)
+    if pending:
+        yield "".join(pending).removesuffix("\r")
+
+
+def record_cutoff(usage: dict, truncated: bool) -> None:
+    if truncated:
+        usage["truncated"] = True
+
+
+def _check_openai_status(resp: httpx.Response, operation: str) -> None:
+    if resp.is_success:
+        return
+    resp.read()
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {}
+    error = body.get("error", body) if isinstance(body, dict) else None
+    message = (error.get("message") or error.get("detail")) if isinstance(error, dict) else error
+    detail = f": {message[:200]}" if isinstance(message, str) and message else ""
+    raise LLMError(f"OpenAI-compatible {operation} failed (HTTP {resp.status_code}){detail}")
+
+
 def local_model_ids(models: frozenset[str] | tuple[str, ...]) -> frozenset[str]:
     # Cloud history identifies replies by these reserved IDs, not by a separate provider column.
     from .claude import MODELS
@@ -75,7 +109,7 @@ class OllamaGateway:
                 if resp.status_code != 200:
                     resp.read()
                     raise LLMError(f"Ollama returned {resp.status_code}: {resp.text[:200]}")
-                for line in resp.iter_lines():
+                for line in stream_lines(resp):
                     if not line:
                         continue
                     data = json.loads(line)
@@ -91,6 +125,7 @@ class OllamaGateway:
                         if usage is not None:
                             usage["prompt_tokens"] = data.get("prompt_eval_count")
                             usage["completion_tokens"] = data.get("eval_count")
+                            record_cutoff(usage, data.get("done_reason") == "length")
                         return
         except httpx.HTTPError as exc:
             raise LLMError(f"could not reach Ollama: {exc}") from exc
@@ -179,8 +214,8 @@ class OpenAICompatibleGateway:
         try:
             with self._client.stream("POST", f"{self.base_url}/chat/completions", json=body,
                                      follow_redirects=False) as resp:
-                resp.raise_for_status()
-                for line in resp.iter_lines():
+                _check_openai_status(resp, "chat request")
+                for line in stream_lines(resp):
                     if not line.startswith("data:"):
                         continue
                     payload = line[5:].strip()
@@ -194,6 +229,8 @@ class OpenAICompatibleGateway:
                         usage.update(prompt_tokens=counts.get("prompt_tokens"),
                                      completion_tokens=counts.get("completion_tokens"))
                     if choices := data.get("choices"):
+                        if usage is not None:
+                            record_cutoff(usage, choices[0].get("finish_reason") == "length")
                         delta = choices[0].get("delta") or {}
                         if thought := delta.get("reasoning_content"):
                             yield Thought(thought)
@@ -221,8 +258,11 @@ class OpenAICompatibleGateway:
         }
         try:
             resp = self._client.post(f"{self.base_url}/chat/completions", json=body, follow_redirects=False)
-            resp.raise_for_status()
-            text = resp.json()["choices"][0]["message"]["content"]
+            _check_openai_status(resp, "structured request")
+            choice = resp.json()["choices"][0]
+            if choice.get("finish_reason") == "length":
+                raise LLMError("Structured output was cut off at the reply budget.")
+            text = choice["message"]["content"]
             if not isinstance(text, str) or not text.strip():
                 raise LLMError("OpenAI-compatible backend returned no structured output")
             if wrap:
@@ -233,18 +273,25 @@ class OpenAICompatibleGateway:
             return text
         except httpx.HTTPError as exc:
             raise LLMError(f"OpenAI-compatible structured request failed: {exc}") from exc
-        except (ValueError, TypeError, KeyError, IndexError) as exc:
+        except (ValueError, AttributeError, TypeError, KeyError, IndexError) as exc:
             raise LLMError("Invalid OpenAI-compatible structured response") from exc
 
     def installed_models(self) -> list[str]:
         try:
             resp = self._client.get(f"{self.base_url}/models", timeout=3.0, follow_redirects=False)
-            resp.raise_for_status()
+            _check_openai_status(resp, "model discovery")
             return sorted({m["id"] for m in resp.json()["data"] if isinstance(m.get("id"), str) and m["id"]})
         except httpx.HTTPError as exc:
             raise LLMError(f"OpenAI-compatible model discovery failed: {exc}") from exc
         except (ValueError, AttributeError, TypeError, KeyError) as exc:
             raise LLMError("Invalid OpenAI-compatible model list") from exc
+
+    def embeddings_up(self) -> bool:
+        try:
+            self._embeddings.installed_models()  # Ollama /api/tags, 3 s timeout
+        except (LLMError, ValueError, AttributeError, TypeError):
+            return False
+        return True
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         return self._embeddings.embed(texts)

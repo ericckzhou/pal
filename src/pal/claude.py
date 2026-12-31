@@ -10,7 +10,7 @@ from collections.abc import Iterator
 
 import httpx
 
-from .llm import LLMError
+from .llm import LLMError, record_cutoff, stream_lines
 from .thinking import Thought, claude_params
 
 API_HOST = "api.anthropic.com"
@@ -103,7 +103,7 @@ class ClaudeGateway:
                 if resp.status_code != 200:
                     resp.read()
                     raise LLMError(_http_error(resp))
-                for line in resp.iter_lines():
+                for line in stream_lines(resp):
                     if not line.startswith("data:"):
                         continue
                     data = json.loads(line[5:].strip() or "{}")
@@ -120,6 +120,7 @@ class ClaudeGateway:
                             "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
                     elif kind == "message_delta" and usage is not None:
                         usage["completion_tokens"] = data.get("usage", {}).get("output_tokens")
+                        record_cutoff(usage, data.get("delta", {}).get("stop_reason") == "max_tokens")
                     elif kind == "error":
                         raise LLMError(f"Claude error: {data.get('error', {}).get('message', 'unknown')}")
                     elif kind == "message_stop":

@@ -157,7 +157,7 @@ def suggest_memories(conv_id: UUID, request: Request) -> dict:
         try:
             created = memory.scan_conversation(conn, state.llm, conv_id)
         except LLMError as exc:
-            raise HTTPException(status_code=503, detail="The local model isn't responding. Is Ollama running?") from exc
+            raise HTTPException(status_code=503, detail=f"Local chat server error: {exc}") from exc
         if created:  # the owner is waiting anyway: check the new suggestions for replacements now, not next tick
             try:
                 embed.embed_pending(conn, state.llm)
