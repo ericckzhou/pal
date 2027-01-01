@@ -46,6 +46,79 @@ def test_stream_reads_strata_sse_and_usage():
     assert usage == {"prompt_tokens": 8, "completion_tokens": 2}
 
 
+@pytest.mark.parametrize("provider", ["openai", "ollama", "claude"])
+def test_stream_preserves_unicode_across_byte_chunks(provider):
+    reply = "é\u2028one\u2029two\u0085three"
+    event = {
+        "openai": {"choices": [{"delta": {"content": reply}}]},
+        "ollama": {"message": {"content": reply}, "done": True},
+        "claude": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": reply}},
+    }[provider]
+    body = json.dumps(event, ensure_ascii=False)
+    if provider != "ollama":
+        end = "[DONE]" if provider == "openai" else '{"type":"message_stop"}'
+        body = f"data: {body}\r\n\r\ndata: {end}"
+
+    def server(req):
+        return httpx.Response(200, content=(bytes([b]) for b in body.encode()))
+
+    model = gateway(server)
+    if provider == "claude":
+        client = httpx.Client(transport=httpx.MockTransport(server))
+        stream = claude.ClaudeGateway("test", client).stream_chat(MESSAGES, claude.MODELS[0])
+    elif provider == "ollama":
+        stream = model._embeddings.stream_chat(MESSAGES)
+    else:
+        stream = model.stream_chat(MESSAGES)
+    assert list(stream) == [reply]
+
+
+@pytest.mark.parametrize("field", ["content", "reasoning_content"])
+def test_length_stop_survives_final_usage_event(field):
+    choice = {"delta": {field: "partial"}, "finish_reason": "length"}
+    body = "data: " + json.dumps({"choices": [choice]}) + '\n\ndata: {"usage":{"completion_tokens":12}}\n\ndata: [DONE]'
+    usage = {}
+    stream = gateway(lambda _: httpx.Response(200, text=body)).stream_chat(MESSAGES, usage=usage)
+    chunk, = stream
+    assert chunk == "partial" and isinstance(chunk, Thought) == (field == "reasoning_content")
+    assert usage["truncated"] is True and usage["completion_tokens"] == 12
+
+
+def test_ollama_length_stop():
+    model = gateway(lambda _: httpx.Response(200, json={"done": True, "done_reason": "length"}))
+    usage = {}
+    assert list(model._embeddings.stream_chat(MESSAGES, usage=usage)) == []
+    assert usage["truncated"] is True
+
+
+def test_claude_token_limit():
+    body = 'data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}\n\ndata: {"type":"message_stop"}'
+    client = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, text=body)))
+    usage = {}
+    assert list(claude.ClaudeGateway("test", client).stream_chat(MESSAGES, claude.MODELS[0], usage)) == []
+    assert usage["truncated"] is True
+
+
+def test_structured_completion_rejects_length_stop():
+    choice = {"finish_reason": "length", "message": {"content": '{"ok":'}}
+    model = gateway(lambda _: httpx.Response(200, json={"choices": [choice]}))
+    with pytest.raises(llm.LLMError, match="budget"):
+        model.complete_json(MESSAGES, {"type": "object"})
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_http_error_includes_bounded_server_message(stream):
+    message = "prompt is too long " + "x" * 300
+    model = gateway(lambda _: httpx.Response(400, json={"error": {"message": message}}))
+    with pytest.raises(llm.LLMError) as exc:
+        if stream:
+            list(model.stream_chat(MESSAGES))
+        else:
+            model.complete_json(MESSAGES, {"type": "object"})
+    assert "400" in str(exc.value)
+    assert message[:200] in str(exc.value) and message[:201] not in str(exc.value)
+
+
 def test_structured_completion_sends_strata_json_schema():
     schema = {"type": "array", "items": {"type": "string"}}
 

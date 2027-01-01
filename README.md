@@ -83,6 +83,11 @@ that base URL, including SSE for chat and JSON Schema output for structured
 features. Ollama still serves `nomic-embed-text` for search; you can skip pulling
 `qwen3.5:4b` if you only use Strata for chat. The context limit itself is set in
 Strata; pal's Settings → Context size controls how much text pal sends.
+If Ollama is down, Status warns that search falls back to keywords. Strata can
+still reply. If a reply reaches its token budget, pal keeps the partial text
+and shows a notice in the chat. If thinking uses the entire budget, raise the
+reply budget or lower the thinking level and resend.
+
 Comment out both `PAL_OPENAI_*` lines in `.env` (or unset both variables if you
 set them in the shell) to use native Ollama chat again. A host's loopback is not
 reachable from inside pal's default Docker container; these instructions are

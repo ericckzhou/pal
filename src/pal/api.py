@@ -403,6 +403,7 @@ def post_message(conv_id: UUID, body: MessageBody, request: Request) -> Streamin
 
     def generate() -> Iterator[str]:
         parts: list[str] = []
+        saw_thinking = False
         usage: dict = {}
         for step in steps:
             yield _event(type="step", step=step)
@@ -413,19 +414,31 @@ def post_message(conv_id: UUID, body: MessageBody, request: Request) -> Streamin
         try:
             for text in gateway.stream_chat(prompt, model=model, usage=usage, thinking=level):
                 if isinstance(text, thinking.Thought):  # shown live, never stored
+                    saw_thinking = True
                     yield _event(type="thinking", text=str(text))
                     continue
                 parts.append(text)
                 yield _event(type="token", text=text)
         except Exception as exc:
             log.exception("model stream failed")
-            message = (str(exc) if isinstance(exc, LLMError) else "Claude stopped responding.") if cloud                 else "The local model stopped responding. Is Ollama running?"
+            if cloud:
+                message = str(exc) if isinstance(exc, LLMError) else "Claude stopped responding."
+            else:
+                message = (f"Local chat server error: {exc}" if isinstance(exc, LLMError)
+                           else "The local chat server stopped responding.")
             yield unsent(message)
             return
         reply = strip_unknown_handles("".join(parts), sources)
         if not reply.strip():
-            yield unsent("The model returned an empty reply.")
+            if saw_thinking and usage.get("truncated"):
+                yield unsent("Thinking used up the reply budget. Raise the reply budget or lower the thinking level.")
+            else:
+                yield unsent("The model returned an empty reply.")
             return
+        if usage.get("truncated"):
+            notice = {"kind": "notice", "label": "Reply cut off at the reply budget"}
+            steps.append(notice)
+            yield _event(type="step", step=notice)
         with state.pool.connection() as conn:
             msg_id = conversations.add_message(
                 conn, conv_id, "assistant", reply, model, kept_sources or None, steps=steps or None, usage=usage,

@@ -50,6 +50,25 @@ def test_status_flags_ollama_down(authed, llm):
     assert status["pressure"][0]["kind"] == "model"
 
 
+def test_status_warns_when_only_embeddings_are_down(authed, monkeypatch):
+    import httpx
+
+    from .test_openai_local import MODEL, gateway
+
+    def server(req):
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": MODEL}]})
+        assert req.url.path == "/api/tags"
+        assert req.extensions["timeout"]["read"] <= 3
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(authed.app.state, "llm", gateway(server))
+    status = authed.get("/api/status").json()
+    assert status["ollama"]["up"] and not status["embeddings"]["up"]
+    warning, = [w for w in status["pressure"] if w["kind"] == "embeddings"]
+    assert warning["level"] == "elevated" and "keywords" in warning["message"]
+
+
 def test_status_needs_sign_in(client):
     assert client.get("/api/status").status_code == 401
 

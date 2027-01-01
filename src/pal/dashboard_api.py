@@ -21,7 +21,7 @@ from . import auth, backup_health, claude, encryption, logbuffer, reminders, rer
 from .api import require_owner, require_session
 from .backup import backup_files
 from .config import Settings
-from .llm import LLMError
+from .llm import LLMError, OpenAICompatibleGateway
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_session)])
 owner = APIRouter(prefix="/api", dependencies=[Depends(require_owner)])
@@ -193,6 +193,13 @@ def status(request: Request, session: auth.Session = Depends(require_session)) -
         ollama = {"up": True, "installed": installed, "error": None}
     except (LLMError, AttributeError) as exc:
         ollama = {"up": False, "installed": [], "error": str(exc)[:200]}
+    embeddings_up = ollama["up"]
+    embedding_warning = None
+    if isinstance(state.llm, OpenAICompatibleGateway):
+        embeddings_up = state.llm.embeddings_up()
+        if not embeddings_up:
+            embedding_warning = {"level": "elevated", "kind": "embeddings",
+                                 "message": "Ollama is unavailable for embeddings. Search falls back to keywords."}
     backups = _backups(settings)
     latest = datetime.fromisoformat(backups["latest_at"]) if backups["latest_at"] else None
     with state.pool.connection() as conn:
@@ -229,12 +236,13 @@ def status(request: Request, session: auth.Session = Depends(require_session)) -
         "model": settings.chat_model,
         "num_ctx": settings.num_ctx,
         "ollama": ollama,
+        "embeddings": {"up": embeddings_up},
         "database": {"up": True},
         "counts": counts,
         "backups": backups,
         "disk_free": disk,
         "pressure": _by_level(pressure(disk, _memory_available(), ollama["up"]) + backup_warnings
-                              + [w for w in [encryption_warning(enc, acked)] if w] + sync_warnings),
+                              + [w for w in [encryption_warning(enc, acked), embedding_warning] if w] + sync_warnings),
         "connections": syncs,
         "encryption": {**enc, "acknowledged": acked} if enc else None,
         "recent": recent,

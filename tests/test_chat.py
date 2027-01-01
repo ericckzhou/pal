@@ -1,6 +1,8 @@
 import json
 
 from pal.context import SYSTEM_PROMPT, build_messages
+from pal.llm import LLMError
+from pal.thinking import Thought
 
 
 def stream_events(client, conv_id, text):
@@ -20,6 +22,57 @@ def test_chat_streams_and_stores_both_messages(authed, llm):
     assert full["messages"][1]["content"] == "Hello there"
     assert full["title"] == "Tell me about tea brewing"
     assert llm.calls[0][0] == {"role": "system", "content": SYSTEM_PROMPT}
+
+
+def test_cutoff_notice_streams_and_reopens(authed, llm, monkeypatch):
+    def partial(messages, usage, **kwargs):
+        yield "partial"
+        usage["truncated"] = True
+
+    monkeypatch.setattr(llm, "stream_chat", partial)
+    conv = authed.post("/api/conversations").json()
+    events = stream_events(authed, conv["id"], "hi")
+    notice, = [e["step"] for e in events if e["type"] == "step" and e["step"]["kind"] == "notice"]
+    assert "reply budget" in notice["label"]
+    reply = authed.get(f"/api/conversations/{conv['id']}").json()["messages"][-1]
+    assert reply["content"] == "partial" and notice in reply["steps"]
+
+
+def test_thinking_exhausts_budget_without_saving_reply(authed, llm, monkeypatch):
+    def thinking(messages, usage, **kwargs):
+        yield Thought("checking")
+        usage["truncated"] = True
+
+    monkeypatch.setattr(llm, "stream_chat", thinking)
+    conv = authed.post("/api/conversations").json()
+    error = stream_events(authed, conv["id"], "hi")[-1]
+    assert error["unsent"] is True
+    assert "thinking used up" in error["message"].lower()
+    assert "raise the reply budget or lower the thinking level" in error["message"].lower()
+    assert authed.get(f"/api/conversations/{conv['id']}").json()["messages"] == []
+
+
+def test_local_chat_reports_server_error(authed, llm, monkeypatch):
+    def failed(*args, **kwargs):
+        raise LLMError("prompt is too long")
+
+    monkeypatch.setattr(llm, "stream_chat", failed)
+    conv = authed.post("/api/conversations").json()
+    message = stream_events(authed, conv["id"], "hi")[-1]["message"]
+    assert "prompt is too long" in message and "Ollama" not in message
+
+
+def test_memory_suggestions_report_server_error(authed, llm, monkeypatch):
+    def failed(*args, **kwargs):
+        raise LLMError("prompt is too long")
+
+    conv = authed.post("/api/conversations").json()
+    stream_events(authed, conv["id"], "I like tea")
+    monkeypatch.setattr(llm, "complete_json", failed)
+    response = authed.post(f"/api/conversations/{conv['id']}/suggest-memories")
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert "prompt is too long" in detail and "Ollama" not in detail
 
 
 def test_model_failure_reports_error_and_keeps_partial_reply_out(authed, llm):
